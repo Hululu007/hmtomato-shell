@@ -1,8 +1,10 @@
 import '../actress/actress_crosssite_probe.dart' show extractAvId;
 import '../actress/actress_javdb_api.dart';
 import '../actress/actress_library_db.dart';
+import '../actress/actress_javlibrary_web.dart';
 import '../actress/actress_models.dart' show actressNameKey;
 import '../actress/actress_onewk_web.dart';
+import '../actress/actress_stills_web_sources.dart';
 import '../actress/jav_code_meta.dart';
 
 /// 片库详情页自动补全（JAV 路）：一名演员条目（名字 + 头像，
@@ -35,6 +37,9 @@ class FilmDetailFill {
     this.tags = const <String>[],
     this.stills = const <String>[],
     this.onewkStills = const <String>[],
+    this.ltxlibStills = const <String>[],
+    this.javbusStills = const <String>[],
+    this.javlibraryStills = const <String>[],
     this.magnets = const <String>[],
   });
 
@@ -84,6 +89,15 @@ class FilmDetailFill {
   /// 2026-12-09 剧照定版：站点→JavDB→1wk）。
   final List<String> onewkStills;
 
+  /// ltxlib 按番号剧照（1wk 也空时的备用兜底）。
+  final List<String> ltxlibStills;
+
+  /// JavBus 按番号剧照（ltxlib 也空时的备用兜底）。
+  final List<String> javbusStills;
+
+  /// JavLibrary 样本图（JavDB/1wk 都无剧照时才查的兜底路）。
+  final List<String> javlibraryStills;
+
   /// 库内磁力链接（本地库按番号反查的 detail 自带 magnetUrls
   /// 全量）：片库详情页磁力区的唯一来源——库里这个番号挂有
   /// 磁力才有，补不到就是空，不许从别处编（2026-11-28 验收
@@ -107,6 +121,9 @@ class FilmDetailFill {
       tags.isEmpty &&
       stills.isEmpty &&
       onewkStills.isEmpty &&
+      ltxlibStills.isEmpty &&
+      javbusStills.isEmpty &&
+      javlibraryStills.isEmpty &&
       magnets.isEmpty;
 }
 
@@ -143,8 +160,9 @@ Future<FilmDetailFill> fillFilmDetailByCode({
   required String code,
   JavdbApiClient? javdbClient,
   OnewkFetch? onewkFetch,
-  Future<Map<String, dynamic>> Function(Map<String, dynamic> request)?
-      dbHandle,
+  OnewkFetch? stillsWebFetch,
+  Future<Map<String, dynamic>> Function(Map<String, dynamic> request)? dbHandle,
+  JavlibraryFetch? javlibraryFetch,
   CodeMeta? codeMeta,
 }) async {
   final trimmedCode = code.trim();
@@ -200,7 +218,11 @@ Future<FilmDetailFill> fillFilmDetailByCode({
     var tags = const <String>[];
     var magnets = const <String>[];
     try {
-      final search = await handle({'op': 'search', 'q': trimmedCode, 'page': 1});
+      final search = await handle({
+        'op': 'search',
+        'q': trimmedCode,
+        'page': 1,
+      });
       if (search['ok'] == true) {
         final items = search['items'];
         String? hitId;
@@ -303,10 +325,7 @@ Future<FilmDetailFill> fillFilmDetailByCode({
   {
     final seen = <String>{};
     final merged = <String>[];
-    for (final url in [
-      ...?extra?.stills,
-      ...?movie?.previewImages,
-    ]) {
+    for (final url in [...?extra?.stills, ...?movie?.previewImages]) {
       final text = url.trim();
       if (text.isEmpty || !seen.add(text)) continue;
       merged.add(text);
@@ -326,6 +345,71 @@ Future<FilmDetailFill> fillFilmDetailByCode({
       ).timeout(const Duration(seconds: 12));
     } catch (_) {
       onewkStills = const [];
+    }
+  }
+
+  // ---- (e) 备用兜底：1wk 也空才依次试 ltxlib → JavBus ----
+  var ltxlibStills = const <String>[];
+  var javbusStills = const <String>[];
+  if (stills.isEmpty && onewkStills.isEmpty) {
+    try {
+      ltxlibStills = await ltxlibStillsForCode(
+        stillsWebFetch ?? stillsWebDefaultFetch,
+        trimmedCode,
+        cover: cover,
+      ).timeout(const Duration(seconds: 12));
+    } catch (_) {
+      ltxlibStills = const [];
+    }
+  }
+  if (stills.isEmpty && onewkStills.isEmpty && ltxlibStills.isEmpty) {
+    try {
+      javbusStills = await javbusStillsForCode(
+        stillsWebFetch ?? stillsWebDefaultFetch,
+        trimmedCode,
+        cover: cover,
+      ).timeout(const Duration(seconds: 12));
+    } catch (_) {
+      javbusStills = const [];
+    }
+  }
+  // ---- (f) JavLibrary 兜底：JavDB 没补到关键字段才查
+  // （演员/标签/日期/制作商/系列/评分/剧照任一缺且 JavDB
+  // 无命中或剧照空），只填空位不覆盖，失败留空不拖慢：
+  // 与 1wk 同封顶 12 秒。简介本站没有，不编。
+  var javlibraryStills = const <String>[];
+  final needJavlibrary =
+      movie == null ||
+      (stills.isEmpty && onewkStills.isEmpty) ||
+      javdbCast.isEmpty ||
+      tags.isEmpty;
+  if (needJavlibrary) {
+    try {
+      final info = await javlibraryInfoForCode(
+        javlibraryFetch ?? javlibraryDefaultFetch(),
+        trimmedCode,
+      ).timeout(const Duration(seconds: 12));
+      if (!info.isEmpty) {
+        if (cover.isEmpty) cover = info.cover;
+        if (releaseDate.isEmpty) releaseDate = info.releaseDate;
+        if (durationText.isEmpty) durationText = info.durationText;
+        if (director.isEmpty) director = info.director;
+        if (maker.isEmpty) maker = info.maker;
+        if (series.isEmpty) series = info.series;
+        if (score.isEmpty) score = info.score;
+        if (originTitle.isEmpty) originTitle = info.title;
+        if (tags.isEmpty) tags = info.genres;
+        if (javdbCast.isEmpty) {
+          for (final name in info.cast) {
+            javdbCast.add(FilmFillCast(name: name));
+          }
+        }
+        if (stills.isEmpty && onewkStills.isEmpty) {
+          javlibraryStills = info.stills;
+        }
+      }
+    } catch (_) {
+      javlibraryStills = const [];
     }
   }
 
@@ -385,6 +469,9 @@ Future<FilmDetailFill> fillFilmDetailByCode({
     tags: tags,
     stills: stills,
     onewkStills: onewkStills,
+    ltxlibStills: ltxlibStills,
+    javbusStills: javbusStills,
+    javlibraryStills: javlibraryStills,
     magnets: dbDetail.magnets,
   );
 }
