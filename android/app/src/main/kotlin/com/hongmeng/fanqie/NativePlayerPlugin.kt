@@ -13,6 +13,7 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -247,7 +248,10 @@ class NativePlayerPlugin internal constructor(
         // 播放信息接口的攒数：带宽估算与视频解码器名没有同步 getter，
         // 只能靠监听器回调记下最近一次的值，getPlaybackInfo 时带回。
         var lastBandwidthEstimate: Long = 0L,
-        var videoDecoderName: String? = null
+        var videoDecoderName: String? = null,
+        // 音量增益（超 100%）：ExoPlayer volume 上限 1.0，超出靠
+        // LoudnessEnhancer 按 dB 放大；dispose 时必须 release。
+        var loudnessEnhancer: LoudnessEnhancer? = null
     )
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
@@ -479,6 +483,39 @@ class NativePlayerPlugin internal constructor(
         }
     }
 
+    /**
+     * 当前可用音频输出的设备类型表（AudioDeviceInfo.type 原值，
+     * 归类在 Dart 侧纯函数里做）。getDevices 自 API 23 起可用，
+     * 本应用 minSdk 24；拿不到 AudioManager 时回空表，设置页
+     * 按「读不到」如实呈现，不编造设备。
+     */
+    private fun listAudioOutputTypes(): List<Int> {
+        val context = activity ?: flutterBinding.applicationContext
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return emptyList()
+        return try {
+            audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type }
+        } catch (error: Throwable) {
+            Log.w(TAG, "list audio outputs failed", error)
+            emptyList()
+        }
+    }
+
+    /** 打开系统声音设置页（蓝牙/有线输出的切换在系统里做）。 */
+    private fun openSoundSettings(): Boolean {
+        val context = activity ?: flutterBinding.applicationContext
+        return try {
+            context.startActivity(
+                Intent(Settings.ACTION_SOUND_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            true
+        } catch (error: Throwable) {
+            Log.w(TAG, "open sound settings failed", error)
+            false
+        }
+    }
+
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "getDiagnosticEnvironment" -> result.success(
@@ -566,6 +603,19 @@ class NativePlayerPlugin internal constructor(
                 applyMediaVolume(value)
                 result.success(null)
             }
+
+            "setVolumeGain" -> {
+                val id = call.requiredArgument<Int>("id", result) ?: return
+                val gainDb = call.requiredArgument<Number>("gainDb", result)?.toDouble() ?: return
+                result.success(applyVolumeGain(id, gainDb))
+            }
+
+            // 音频输出设备（批7）：只枚举当前可用输出 + 跳系统声音
+            // 设置。媒体路由由系统策略决定（蓝牙/有线接入即切），
+            // 应用内不假装强制切换，设置页如实说明跟随系统。
+            "listAudioOutputs" -> result.success(listAudioOutputTypes())
+
+            "openSoundSettings" -> result.success(openSoundSettings())
 
             "setRate" -> {
                 val id = call.requiredArgument<Int>("id", result) ?: return
@@ -1529,6 +1579,32 @@ class NativePlayerPlugin internal constructor(
         } catch (_: Throwable) { }
     }
 
+    /// 音量增益：gainDb<=0 关增益回 true；设备/会话不支持
+    /// LoudnessEnhancer 时回 false，界面据此如实提示，不假装放大。
+    private fun applyVolumeGain(id: Int, gainDb: Double): Boolean {
+        val instance = players[id] ?: return false
+        return try {
+            if (gainDb <= 0.0) {
+                instance.loudnessEnhancer?.let {
+                    it.enabled = false
+                    it.release()
+                }
+                instance.loudnessEnhancer = null
+                true
+            } else {
+                val enhancer = instance.loudnessEnhancer
+                    ?: LoudnessEnhancer(instance.player.audioSessionId).also {
+                        instance.loudnessEnhancer = it
+                    }
+                enhancer.setTargetGain((gainDb * 100).toInt())
+                enhancer.enabled = true
+                true
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun disposePlayer(id: Int) {
         floatingAllocation?.let { allocation ->
             if (allocation.player?.id == id) {
@@ -1541,6 +1617,11 @@ class NativePlayerPlugin internal constructor(
         // must stay cancelled even if the platform thread stalls.
         pendingPlayerIds.remove(id)
         val instance = players.remove(id) ?: return
+        try {
+            instance.loudnessEnhancer?.release()
+        } catch (_: Throwable) {
+        }
+        instance.loudnessEnhancer = null
         instance.positionUpdater?.let(handler::removeCallbacks)
         instance.diagnosticUrl?.let(cryptoStream::clearHttpStatus)
         // A throwing release must not abort the remaining teardown steps.

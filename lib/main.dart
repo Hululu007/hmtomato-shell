@@ -47,6 +47,7 @@ import 'pages/bottom_nav_manage_page.dart';
 import 'services/app_log.dart';
 import 'services/bottom_nav_prefs.dart';
 import 'services/app_skin.dart';
+import 'services/page_purify.dart';
 import 'services/app_theme.dart';
 import 'services/audio_download_store.dart';
 import 'services/audio_floating_routes.dart';
@@ -81,7 +82,10 @@ import 'services/zakatv_builtin.dart';
 import 'services/short_series_font_scale.dart';
 import 'services/playlet_share.dart';
 import 'services/poster_cache.dart';
+import 'services/actress_fav_store.dart';
 import 'services/shelf_store.dart';
+import 'services/follow_store.dart';
+import 'services/watch_stats_store.dart';
 import 'services/swipe_guide_store.dart';
 import 'services/local_media_proxy.dart';
 import 'services/local_proxy_preferences.dart';
@@ -250,11 +254,19 @@ Future<void> _initializeLocalData() async {
     // The 加入书架 collection is optional data: a failure here must not block
     // startup, which is why it shares the retryable bootstrap with the history.
     ShelfStore.instance.init(),
+    // 女优收藏（批6）：与书架同为可选本地数据，开箱失败降级空收藏不挡启动。
+    ActressFavStore.instance.init(),
     // 短剧 feed 的 点赞 也是可选本地数据，与书架同一处理：开箱失败不能让
     // 启动失败，否则一个纯装饰性的集合会拖住短剧页之外的所有功能。
     optional(() async {
       await DiggStore.instance.init();
       // DiggStore 自己把「不可用」当成「没有点赞」处理（见 _openBox）。
+    }),
+    // 追番关注 + 观影墓碑同样是可选本地数据：开箱失败不能拖住启动，
+    // 各自把「不可用」当成「没有关注/没有墓碑」处理（见 _openBox）。
+    optional(() async {
+      await FollowStore.instance.init();
+      await WatchStatsStore.instance.init();
     }),
     // 「上滑查看更多视频」的一次性标记同样是可选数据：读不到就当没弹过，
     // 弹一次的语义退化成「本次启动弹一次」也不能拖住启动。
@@ -450,6 +462,8 @@ Future<void> _initializeLocalData() async {
     // 短剧分区上次停在哪个频道（官方 SP `last_tab_type`）：同样只读一次，
     // 页面在 initState 同步取用，首帧不会先闪「推荐」。
     DramaChannelPreferences.load(sp);
+    // 页面净化总开关（12.79 批5）：读不到退化为默认开，不拖住启动。
+    PagePurifyPreferences.applyStored(sp.getBool(pagePurifyEnabledKey));
   }
 }
 

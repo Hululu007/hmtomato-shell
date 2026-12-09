@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../actress/actress_adapter_models.dart' show AppFailure;
 import '../actress/actress_adapter_player.dart' show pushPlayer;
@@ -34,9 +35,11 @@ import '../services/cultivation.dart';
 import '../services/drama_site_content.dart' show DramaSiteItem;
 import '../services/detail_stills_resolver.dart';
 import '../services/film_detail_fill.dart';
+import '../services/review_aggregate.dart' show ShortReview;
 import '../services/hongguo_seasons.dart';
 import '../services/library_store.dart';
 import '../services/native_player.dart' show NativePlayer;
+import '../services/page_purify.dart';
 import '../services/player_history.dart';
 import '../services/shelf_store.dart';
 import '../services/watched_episodes.dart' show WatchedEpisodes, watchedIndexes;
@@ -57,7 +60,9 @@ import '../widgets/series_detail/series_detail_theme.dart';
 import '../widgets/series_detail/series_detail_top_bar.dart';
 import '../widgets/series_detail/film_inline_player.dart';
 import '../widgets/series_detail/film_stills_gallery.dart';
+import '../widgets/series_detail/film_short_reviews.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
+import '../widgets/detail/detail_tools_row.dart';
 import 'detail_page.dart' show openBookDetail;
 import 'kernel_player_page.dart' show KernelPlayerPage;
 
@@ -122,6 +127,7 @@ class SeriesDetailPage extends StatefulWidget {
     this.onFilmCategoryTap,
     this.siteSearchLoader,
     this.filmFillLoader,
+    this.shortReviewsLoader,
     this.tmdbDetailLoader,
     this.engineSiteId = '',
     this.shelfSiteId = '',
@@ -262,6 +268,10 @@ class SeriesDetailPage extends StatefulWidget {
   final Future<FilmDetailFill> Function(String code, CodeMeta? meta)?
   filmFillLoader;
 
+  /// 短评聚合加载器（测试缝）；生产为空走共享聚合服务
+  /// （JavDB 网页 / JavLibrary / 站内评论三源去重）。
+  final Future<List<ShortReview>> Function(String code)? shortReviewsLoader;
+
   /// TMDB 详情补全加载器（测试/预览注入缝）；生产为空走
   /// [TmdbDetailFillService]，与网盘刮削共用 key 配置和本地缓存。
   final Future<TmdbDetailFill?> Function()? tmdbDetailLoader;
@@ -379,6 +389,10 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
 
   /// 影视区内联播放器的键：选集切集与全屏都经它调播放器。
   final _inlinePlayerKey = GlobalKey<FilmInlinePlayerState>();
+
+  /// 剧场模式（批7）：内联播放器放大沉浸时为 true，钉顶容器
+  /// 放开横屏限高，详情压到播放区下方小条。
+  bool _theaterMode = false;
 
   /// 进页自动播（2026-11-30 用户令「所有视频进入详情页自动
   /// 播放」）：影视风味只裁决一次——本站有可播集走内联起播；
@@ -1677,6 +1691,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   Widget _pinnedFilmPlayer() {
     final size = MediaQuery.sizeOf(context);
     final player = _filmPlayer();
+    // 剧场模式：播放区放大沉浸（高度由播放器按 theaterStageHeight
+    // 算），钉顶容器不再限高，详情只剩下方小条可滑。
+    if (_theaterMode) return player;
     if (size.width <= size.height) return player;
     return Center(
       child: ConstrainedBox(
@@ -1699,6 +1716,11 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     playerFactory: widget.playerFactory,
     onBack: () => Navigator.of(context).maybePop(),
     onFullscreen: _openInlineFullscreen,
+    onTheaterChanged: (theater) {
+      if (mounted && theater != _theaterMode) {
+        setState(() => _theaterMode = theater);
+      }
+    },
     onEpisodeChanged: (index) {
       // 内嵌会话完播自动连播推进了集号：页级集号（选集高亮、集名）
       // 跟着对齐。不滚屏——用户正在看钉顶的播放器。
@@ -1834,6 +1856,36 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
                     )
                   else
                     _followButton(),
+                  const SizedBox(height: 10),
+                  // 详情工具行（12.79 批5）：分享 / 复制 / 刷新 / 页面净化。
+                  ValueListenableBuilder<bool>(
+                    valueListenable: PagePurifyPreferences.enabled,
+                    builder: (context, purifyEnabled, _) {
+                      return DetailToolsRow(
+                        key: const ValueKey('film-detail-tools'),
+                        shareText: _toolsShareText(),
+                        copyText: _toolsCopyText(),
+                        onShare: _shareDetail,
+                        onCopy: _copyDetailLink,
+                        onRefresh: _refreshDetail,
+                        purifyEnabled: purifyEnabled,
+                        onPurifyChanged: (value) {
+                          unawaited(
+                            PagePurifyPreferences.setEnabled(value),
+                          );
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  value ? '页面净化已开启' : '页面净化已关闭',
+                                ),
+                              ),
+                            );
+                          }
+                        },
+                      );
+                    },
+                  ),
                   // 信息卡（番号补全）：站源卡片之后、选集之前；
                   // 整卡无任何行时不画。
                   ..._filmInfoCardBlock(),
@@ -1846,6 +1898,14 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
             // 选集与简介复用现有区（自带左右 16 间距，与上面对齐）。
             _episodeSection(),
             _filmIntroSection(),
+            // 短评区（三源聚合去重）：有番号才挂，拿不到整区
+            // 隐藏；站内评论取站详情原字段。
+            if (_filmCode.isNotEmpty)
+              FilmShortReviewsSection(
+                code: _filmCode,
+                siteExtra: _filmDetail?.extra ?? const {},
+                loader: widget.shortReviewsLoader,
+              ),
             ..._filmTmdbCastSection(),
             // JavDB 三件（评论/相关清单/在线播放）：只挂影视布局
             // （_filmMoyiDetail，磁力区所在的那套；短剧布局不走
@@ -2509,6 +2569,43 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
           onPressed: _toggleShelf,
         );
       },
+    );
+  }
+
+  /// 详情工具行（12.79 批5）：分享文案 = 标题（有番号时带番号）。
+  String _toolsShareText() {
+    final code = _filmCode;
+    return code.isEmpty ? _titleText : '$_titleText（$code）';
+  }
+
+  String _toolsCopyText() => _toolsShareText();
+
+  Future<void> _shareDetail() async {
+    try {
+      await Share.share(_toolsShareText());
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('分享失败，请重试')),
+      );
+    }
+  }
+
+  Future<void> _copyDetailLink() async {
+    await Clipboard.setData(ClipboardData(text: _toolsCopyText()));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('已复制')),
+    );
+  }
+
+  /// 刷新详情：详情重载完才报「已刷新」；重载内部已吞错，不抛。
+  Future<void> _refreshDetail() async {
+    await _loadDetail();
+    if (_isFilmSite) await _loadFilmDetail();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('已刷新')),
     );
   }
 
