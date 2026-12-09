@@ -22,6 +22,7 @@ import '../services/film_strip_preview_preferences.dart';
 import '../services/library_store.dart';
 import '../services/live_settings.dart';
 import '../services/midnight_gate.dart';
+import '../services/subtitle_online.dart';
 import '../services/site_health.dart';
 import '../widgets/settings/settings_widgets.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
@@ -37,6 +38,7 @@ import 'hongguo_login_page.dart';
 import 'hongguo_route_status_page.dart';
 import 'library_backup_page.dart';
 import 'onekey_py_page.dart';
+import 'parse_center_page.dart';
 import 'settings_category_page.dart';
 import 'source_management_page.dart';
 import 'system_tts_settings_page.dart';
@@ -75,6 +77,7 @@ class SettingsPage extends StatelessWidget {
           _backgroundAnimationItem(),
           _episodeStillsItem(),
           _filmStripPreviewItem(),
+          _autoSubtitleItem(),
           _adultContentItem(),
           if (!isWindowsDesktop)
             SettingsItem(
@@ -155,6 +158,15 @@ class SettingsPage extends StatelessWidget {
                 MaterialPageRoute(builder: (_) => const Bytevc2VerifyPage()),
               ),
             ),
+          SettingsItem(
+            icon: LucideIcons.link,
+            title: '解析源聚合中心',
+            subtitle: '多解析源聚合、按站路由、健康轮换，取流失败自动嗅探直链',
+            onTap: (context, _) => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const ParseCenterPage()),
+            ),
+          ),
           SettingsItem(
             icon: LucideIcons.route,
             title: '红果线路与协议',
@@ -759,6 +771,24 @@ class SettingsPage extends StatelessWidget {
     ),
   );
 
+
+  /// 自动字幕开关：默认开，进详情/起播自动搜三站字幕挂载，
+  /// 关掉只保留播放器菜单手动搜。
+  SettingsItem _autoSubtitleItem() => SettingsItem(
+    icon: LucideIcons.captions,
+    title: '自动字幕',
+    subtitle: '进详情自动匹配片名/番号字幕下载挂载，失败静默',
+    trailingBuilder: (context) => ValueListenableBuilder<bool>(
+      valueListenable: AutoSubtitle.enabled,
+      builder: (context, value, _) => SettingsSwitch(
+        value: value,
+        semanticLabel: '自动字幕',
+        onChanged: (v) => unawaited(AutoSubtitle.setEnabled(v)),
+      ),
+    ),
+    onTap: (context, setState) =>
+        unawaited(AutoSubtitle.setEnabled(!AutoSubtitle.enabled.value)),
+  );
 
   /// 18 成人内容开关：默认关闭，关=成人站点/短剧成人档/演员库/
   /// 搜索推荐成人条目全部隐藏；开=恢复显示。切换即时生效。
