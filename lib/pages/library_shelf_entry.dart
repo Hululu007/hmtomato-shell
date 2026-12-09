@@ -1,0 +1,266 @@
+part of 'library_page.dart';
+
+/// 书架的真实内容分区。分区由「条目本身是什么」决定，不看它当年是以
+/// 什么身份被收藏进来的——旧版本存下来的条目经常只留下半截字段
+/// （`source` 丢了、`kind` 记成 book），照 kind 分就会出现「视频躺在小说
+/// 里，点开去请求书城接口，报该说不存在」。
+enum ShelfSection { novel, comic, audio, music, drama, film }
+
+/// 站内条目（`engine:<站>:<书>`）里的站 id；不是站内条目返回 null。
+String? _shelfEngineSiteId(MediaItem item) {
+  for (final raw in [item.source.trim(), item.id.trim()]) {
+    if (!raw.startsWith('engine:')) continue;
+    final rest = raw.substring('engine:'.length);
+    final sep = rest.indexOf(':');
+    final siteId = sep < 0 ? rest : rest.substring(0, sep);
+    if (siteId.trim().isNotEmpty) return siteId.trim();
+  }
+  return null;
+}
+
+/// 是否演员库收藏：新条目带 `actress:` 前缀；旧条目只剩 `code:<番号>` /
+/// `local:<vodId>` 这种 id。
+///
+/// 这里不复用 `kind`：更早的版本写收藏时 kind 记过 book/audio，一靠 kind
+/// 判断，那些条目就会被当成书打开（用户实报「点开去请求书城、说书不存在」）。
+/// `code:` / `local:` 这两个前缀全工程只有演员库作品页在写，认前缀是安全的；
+/// 本地导入书的 `local:book…` 单独排除。
+bool isActressShelfItem(MediaItem item) {
+  final source = item.source.trim();
+  final id = item.id.trim();
+  if (source.startsWith('actress:') || id.startsWith('actress:')) return true;
+  if (id.startsWith('code:')) return true;
+  if (id.startsWith('local:')) return !id.startsWith('local:book');
+  return false;
+}
+
+/// 书架分区判定（书架分 tab、点开走哪条详情链都用它）。
+///
+/// 判据优先级：
+/// 1. 演员库收藏 / 视频 kind → 影视；
+/// 2. 站内条目 → 以来源站登记的内容分型为准（老版本 kind 可能记错）；
+/// 3. 旧演员库条目（badge 记着「演员库」，id 是 code: / local:）→ 影视；
+/// 4. 其余按 kind，音频再靠来源站分型分一刀听书 / 音乐。
+ShelfSection shelfSectionOf(MediaItem item) {
+  final kind = item.kind.trim();
+  final id = item.id.trim();
+  if (isActressShelfItem(item)) return ShelfSection.film;
+  if (kind == 'film') return ShelfSection.film;
+  if (kind == 'video' || kind == 'manju') return ShelfSection.drama;
+  final siteId = _shelfEngineSiteId(item);
+  if (siteId != null) {
+    switch (SourceRegistry.instance.customById(siteId)?.contentType) {
+      case ContentType.video:
+        return ShelfSection.film;
+      case ContentType.comic:
+        return ShelfSection.comic;
+      case ContentType.audio:
+        return ShelfSection.audio;
+      case ContentType.music:
+        return ShelfSection.music;
+      case ContentType.novel:
+        return ShelfSection.novel;
+      case ContentType.mixed:
+      case null:
+        break;
+    }
+  }
+  if (item.badge.trim() == '演员库' &&
+      (id.startsWith('code:') || id.startsWith('local:'))) {
+    return ShelfSection.film;
+  }
+  if (kind == 'manga') return ShelfSection.comic;
+  if (kind == 'audio') {
+    return _isMusicItem(item) ? ShelfSection.music : ShelfSection.audio;
+  }
+  return ShelfSection.novel;
+}
+
+/// 影视条目的来源分组名：演员库 / 来源站名 / 「其他站点」。
+String shelfFilmSourceOf(MediaItem item) {
+  if (isActressShelfItem(item)) return '演员库';
+  final siteId = _shelfEngineSiteId(item);
+  if (siteId != null) {
+    final name = SourceRegistry.instance.customById(siteId)?.name ?? '';
+    if (name.trim().isNotEmpty) return name.trim();
+  }
+  if (item.badge.trim().isNotEmpty) return item.badge.trim();
+  return '其他站点';
+}
+
+/// 书架三 tab（小说 / 漫画 / 听书）行共用的展示模型与历史字段读取。
+/// 原来写在 `library_page.dart` 里；属于页面的数据整理职责，拆出来给
+/// 状态类与各版式共用。
+class _ShelfEntry {
+  final MediaItem item;
+
+  /// Stable identity of the row: `kind:contentId`, i.e. the same key the shelf
+  /// box and the history dedupe use.
+  final String selectionKey;
+
+  /// Last read time in milliseconds; null when the work has no history yet.
+  final int? readTime;
+
+  /// 加入书架时间，仅书架条目有值。
+  final int addedAt;
+  final double? progress;
+  final int? episode;
+
+  /// 目录总章数。旧历史没有这个字段（null），书架回退到百分比显示。
+  final int? chapterCount;
+  final int? latestChapterCount;
+  final bool importedResume;
+
+  const _ShelfEntry({
+    required this.item,
+    required this.selectionKey,
+    required this.addedAt,
+    this.readTime,
+    this.progress,
+    this.episode,
+    this.chapterCount,
+    this.latestChapterCount,
+    this.importedResume = false,
+  });
+
+  factory _ShelfEntry.fromRecord(
+    ShelfRecord record,
+    Map<String, dynamic>? history, {
+    int? latestChapterCount,
+  }) => _ShelfEntry(
+    item: record.item,
+    selectionKey:
+        '${record.item.kind}:${record.item.seriesId ?? record.item.id}',
+    addedAt: record.addedAt.millisecondsSinceEpoch,
+    readTime: _timeOf(history),
+    progress: _progressOf(history),
+    episode: _episodeOf(history),
+    chapterCount: _chapterCountOf(history),
+    latestChapterCount: latestChapterCount,
+    importedResume:
+        record.item.kind == 'book' &&
+        history?['fanqieImported'] == true &&
+        history?['chapterId'] != null,
+  );
+
+  /// 是否读到最后一章（含章内进度）。
+  ///
+  /// 官方用「共 N 章·已读完」（strings `bm6`）表达这个状态，而不是把百分比
+  /// 四舍五入成 100%——总章数多、剩余章数少时 100% 无法区分「差一点」和
+  /// 「读完了」（issue #110 第 3 条）。
+  bool get _finished {
+    final total = _totalChapterCount;
+    final chapter = episode;
+    if (total == null || chapter == null) return false;
+    if (chapter < total - 1) return false;
+    final value = progress;
+    return value == null || value >= 1;
+  }
+
+  /// 新增章节优先显示「更新」，其余情况显示真实进度。
+  ///
+  /// 读完时不再显示 100%，让「已读完」只由 [readingText] 表达一次。
+  String? get badgeText {
+    if (_hasUpdate) return '更新';
+    if (_finished) return null;
+    final total = _totalChapterCount;
+    final chapter = episode;
+    // 有总章数时用章序号，读者能看出「还剩多少章」。
+    if (total != null && chapter != null && chapter >= 0) {
+      return '${chapter + 1}/$total';
+    }
+    final value = progress;
+    if (value == null || value <= 0) return null;
+    return '${(value * 100).round()}%';
+  }
+
+  /// 宫格副信息 / 列表进度行。
+  ///
+  /// 有总章数时对齐官方：“第12章 · 共84章”，读完则是“共84章·已读完”
+  /// （strings `bm6`）。旧历史没有总章数，回退到原来的百分比。
+  String? get readingText {
+    final total = _totalChapterCount;
+    final chapter = episode;
+    if (total != null && chapter != null && chapter >= 0) {
+      if (_finished) return '共$total章·已读完';
+      return '${_hasUpdate ? '更新 · ' : ''}第${chapter + 1}章 · 共$total章';
+    }
+    final parts = <String>[];
+    if (chapter != null && chapter >= 0) parts.add('第${chapter + 1}章');
+    final value = progress;
+    if (value != null && value > 0) {
+      parts.add('${(value * 100).round()}%');
+    }
+    return parts.isEmpty ? null : parts.join(' · ');
+  }
+
+  bool get _hasUpdate =>
+      chapterCount != null &&
+      latestChapterCount != null &&
+      latestChapterCount! > chapterCount!;
+
+  int? get _totalChapterCount =>
+      chapterCount != null &&
+          (latestChapterCount == null || latestChapterCount! < chapterCount!)
+      ? chapterCount
+      : latestChapterCount;
+
+  String? get metaText {
+    if (item.author.trim().isNotEmpty) return item.author.trim();
+    final relative = _relativeTime(readTime);
+    if (relative != null) return relative;
+    return bookshelfKindLabel(item.kind);
+  }
+
+  String? get infoText =>
+      readingText ?? _relativeTime(readTime) ?? bookshelfKindLabel(item.kind);
+
+  String? get subtitleText => item.author.trim().isEmpty
+      ? bookshelfKindLabel(item.kind)
+      : item.author.trim();
+}
+
+double? _progressOf(Map<String, dynamic>? history) {
+  final value = history?['progress'];
+  if (value is! num || value <= 0) return null;
+  return value.toDouble().clamp(0, 1);
+}
+
+int? _episodeOf(Map<String, dynamic>? history) {
+  final value = history?['episode'];
+  return value is num && value >= 0 ? value.toInt() : null;
+}
+
+/// 目录总章数，用于区分「读到末尾」与「全书读完」（issue #110）。
+int? _chapterCountOf(Map<String, dynamic>? history) {
+  final value = history?['chapterCount'];
+  return value is num && value > 0 ? value.toInt() : null;
+}
+
+int? _timeOf(Map<String, dynamic>? history) {
+  final value = history?['time'];
+  return value is num && value > 0 ? value.toInt() : null;
+}
+
+String? _relativeTime(int? time) {
+  if (time == null) return null;
+  final date = DateTime.fromMillisecondsSinceEpoch(time);
+  final difference = DateTime.now().difference(date);
+  if (difference.isNegative || difference.inMinutes < 1) return '刚刚';
+  if (difference.inHours < 1) return '${difference.inMinutes}分钟前';
+  if (difference.inDays < 1) return '${difference.inHours}小时前';
+  if (difference.inDays < 7) return '${difference.inDays}天前';
+  return '${date.month}月${date.day}日';
+}
+
+/// 书架分区 → 点开后该进哪个形态。
+///
+/// 这是「书架里的小说 / 漫画 / 听书点开要能看能听」的那一道判据：分区是
+/// 用户在书架 tab 上亲手选的，比站点第一条集数的地址形态可靠得多。影视
+/// 分区返回 null，仍按站方真实地址形态决定（视频 / 阅读 / 听书都可能）。
+PlayUrlKind? shelfOpenKindOf(ShelfSection section) => switch (section) {
+  ShelfSection.novel => PlayUrlKind.novel,
+  ShelfSection.comic => PlayUrlKind.pics,
+  ShelfSection.audio || ShelfSection.music => PlayUrlKind.audio,
+  ShelfSection.drama || ShelfSection.film => null,
+};
