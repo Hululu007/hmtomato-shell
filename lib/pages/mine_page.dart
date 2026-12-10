@@ -28,7 +28,10 @@ import 'settings_page.dart';
 /// 统计来自本地阅读历史与实测阅读时长；页面在 tab 隐藏或被不透明路由盖住
 /// 时不跟着存储刷新，下次可见时一次追上。
 class MinePage extends StatefulWidget {
-  const MinePage({super.key});
+  const MinePage({super.key, this.onOpenActressTab});
+
+  /// 已导入数据库时，我的页“演员库”入口点它切到底栏演员库页签。
+  final VoidCallback? onOpenActressTab;
 
   @override
   State<MinePage> createState() => _MinePageState();
@@ -155,7 +158,7 @@ class _MinePageState extends State<MinePage> {
                   MineHeatmap(stats: _stats, today: today),
                   MineTopBooks(rank: _stats.rank, onOpen: _openEntry),
                   MineSummary(stats: _stats, today: today),
-                  const MineEntries(),
+                  MineEntries(onOpenActressTab: widget.onOpenActressTab),
                 ],
               ),
             ),
