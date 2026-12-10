@@ -6,9 +6,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 
-import '../actress/actress_adapter_models.dart' show AppFailure;
+import '../actress/actress_adapter_models.dart'
+    show AppFailure, Drama, DramaDetail;
+import '../actress/actress_adapter_models.dart' as actress_models;
 import '../actress/actress_adapter_player.dart' show pushPlayer;
 import '../actress/actress_adapter_repository.dart' show XiuxianAppRepository;
+import '../actress/actress_magnet_play.dart'
+    show MagnetOfflinePlayFlow, MagnetPlayOutcome, MagnetPlayOutcomeKind;
+import '../actress/actress_online_detail.dart' show actressPan115GatewayOf;
+import '../cloud_drive/cloud_115_offline.dart' show pan115InfoHashOf;
+import '../cloud_drive/magnet_cloud_play.dart'
+    show normalizeMagnetLink, resolveMagnetViaParseCenter;
 import '../actress/actress_adapter_store.dart' show LocalStore;
 import '../actress/actress_crosssite_probe.dart'
     show CrossSiteLine, CrossSiteRowPlan, CrossSiteVersion, planCrossSiteRows;
@@ -30,7 +38,11 @@ import '../tmdb/tmdb_metadata.dart' show TmdbEpisode;
 import '../widgets/watch_together_entry.dart';
 import '../widgets/player/related_series_sheet.dart';
 import '../services/api_client.dart';
+import '../services/app_links.dart';
 import '../services/backend_transport.dart';
+import '../services/bilibili_preview.dart';
+import '../services/detail_wallpaper_scope.dart';
+import '../services/poster_video_source_preferences.dart';
 import '../services/cultivation.dart';
 import '../services/drama_site_content.dart' show DramaSiteItem;
 import '../services/detail_stills_resolver.dart';
@@ -65,6 +77,7 @@ import '../widgets/series_detail/moyi_detail_theme.dart';
 import '../widgets/detail/detail_tools_row.dart';
 import 'detail_page.dart' show openBookDetail;
 import 'kernel_player_page.dart' show KernelPlayerPage;
+import 'shuaju_page.dart';
 
 import 'package:fqapp/widgets/xp/xp_dialog_shell.dart';
 
@@ -323,6 +336,10 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   TmdbDetailFill? _tmdbFill;
   bool _tmdbFillStarted = false;
 
+  /// B站预览（海报视频来源 = B站时）：封面、简介与 BV 预告页；TMDB
+  /// 集剧照仍走 TMDB 补全链，不受来源切换影响。
+  BilibiliPreview? _bilibiliPreview;
+
   /// 未填 TMDB key：选集区给可感知提示，不静默全同封面。
   bool _tmdbKeyMissing = false;
 
@@ -351,6 +368,10 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   /// 补全是否已落定（JAV 补全或非 JAV 搜索回填跑完，成败都算）。
   /// 底线说明要等落定后才判断「全空」。
   bool _fillSettled = false;
+
+  /// 磁力云播进行中（防重复点按；就绪后走 pushPlayer，续播与
+  /// 普通播放同一套链）。
+  bool _filmMagnetBusy = false;
 
   /// 非 JAV 同站同名搜索回填：命中条目的站详情（只填空位，生效
   /// getter 里排在本站详情与番号补全之后）与命中条目的封面。
@@ -408,6 +429,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   @override
   void initState() {
     super.initState();
+    // 详情页自带海报/剧照背景：进页即压住全局图片壁纸，不跟海报割裂；
+    // 出页恢复（嵌套详情靠计数，见 DetailWallpaperScope）。
+    DetailWallpaperScope.instance.enter();
     _currentIndex = widget.startIndex ?? 0;
     _hasProgress = widget.hasPlaybackProgress || _currentIndex > 0;
     _watchedIds = {...widget.watchedIds};
@@ -427,6 +451,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
 
   @override
   void dispose() {
+    DetailWallpaperScope.instance.exit();
     _requests.cancel();
     _scroll.dispose();
     super.dispose();
@@ -671,6 +696,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     if (filled.isNotEmpty) return filled;
     final searched = _searchFill?.synopsis ?? '';
     if (searched.isNotEmpty) return searched;
+    // 海报视频来源 = B站时简介走 B站搜索的视频简介（TMDB 仍是回落）。
+    final bilibiliDesc = _bilibiliPreview?.description ?? '';
+    if (bilibiliDesc.isNotEmpty) return bilibiliDesc;
     return _tmdbFill?.metadata.overview ?? '';
   }
 
@@ -710,6 +738,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     final filled = _fill?.cover ?? '';
     if (filled.isNotEmpty) return filled;
     if (_searchFillCover.isNotEmpty) return _searchFillCover;
+    // 海报视频来源 = B站时封面走 B站搜索封面（TMDB 海报仍是回落）。
+    final bilibiliCover = _bilibiliPreview?.cover ?? '';
+    if (bilibiliCover.isNotEmpty) return bilibiliCover;
     return _tmdbFill?.posterUrl ?? '';
   }
 
@@ -1130,6 +1161,47 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     );
   }
 
+  /// 刷剧入口可见：影视区内联播放链完整（有目录、有可播集、取流口在）。
+  /// 短剧/小说/漫画/听书不走这条路（它们没有内联播放器 + 站取流链）。
+  bool get _shuajuAvailable =>
+      _isFilmSite &&
+      widget.inlineVideoPlayback &&
+      widget.contentLoader != null &&
+      _episodes.isNotEmpty &&
+      _episodes.any((episode) => !episode.disabled);
+
+  /// 进刷剧：内嵌会话先挂起（存档 + 销毁播放器，免得两台 ExoPlayer
+  /// 并存抢解码器；与全屏钮同一条交接，见 [_openInlineFullscreen]），
+  /// 再推刷剧页；退出带回最后集号，按落盘历史续播内嵌播放器。
+  Future<void> _openShuaju() async {
+    if (!_shuajuAvailable) return;
+    await _inlinePlayerKey.currentState?.suspendForExternalPlayback();
+    if (!mounted) return;
+    final lines = _filmLines();
+    final lastIndex = await Navigator.of(context).push<int>(
+      MaterialPageRoute<int>(
+        builder: (_) => ShuajuPage(
+          seriesId: widget.seriesId,
+          title: _titleText,
+          coverUrl: ApiClient.instance.absoluteUrl(_coverText),
+          episodes: _episodes,
+          startIndex: _currentIndex.clamp(0, _episodes.length - 1),
+          contentLoader: widget.contentLoader,
+          playerFactory: widget.playerFactory,
+          historyStore: widget.historyStore,
+          lineName: lines.isEmpty ? '' : lines.first,
+          lineCount: lines.length,
+          remarks: _filmExtra('remarks'),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    final target = (lastIndex ?? _currentIndex).clamp(0, _episodes.length - 1);
+    if (_episodes.isEmpty || _episodes[target].disabled) return;
+    setState(() => _currentIndex = target);
+    await _inlinePlayerKey.currentState?.playEpisode(target);
+  }
+
   /// 内联播放器的全屏钮：内联会话已先存档 + 销毁播放器，这里只推整页
   /// 播放器（整页从历史续看；回来后点海报播放钮按最新历史续播）。
   void _openInlineFullscreen() {
@@ -1423,6 +1495,40 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     ),
   );
 
+  /// B站预告入口行：海报视频来源 = B站且搜到预告时才画；点开 BV 页
+  /// （系统浏览器），不占本站播放线路。
+  Widget _bilibiliPreviewRow() {
+    final preview = _bilibiliPreview!;
+    final minutes = preview.durationSeconds ~/ 60;
+    final seconds = preview.durationSeconds % 60;
+    final duration = preview.durationSeconds > 0
+        ? ' · ${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}'
+        : '';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+      child: GestureDetector(
+        key: const ValueKey('series-detail-bilibili-preview'),
+        behavior: HitTestBehavior.opaque,
+        onTap: () => unawaited(openAppLink(context, preview.videoUrl)),
+        child: Row(
+          children: [
+            const Icon(Icons.play_circle_outline, size: 18),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                'B站预告：${preview.title}$duration',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 13),
+              ),
+            ),
+            const Icon(Icons.chevron_right, size: 18),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _episodeSection() => SeriesDetailEpisodes(
     episodes: _episodes,
     currentIndex: _currentIndex,
@@ -1536,6 +1642,16 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
         isAdultTmdbDetailTitle(widget.shelfSiteId) ||
         isAdultTmdbDetailTitle(widget.engineSiteId);
     if (adult) return;
+    // 海报视频来源 = B站：先查 B站预览（封面 / 简介 / BV 预告），
+    // TMDB 补全链照常跑（集剧照与演员仍要它）。
+    await PosterVideoSourcePreferences.instance.load();
+    if (PosterVideoSourcePreferences.instance.source.value ==
+        PosterVideoSource.bilibili) {
+      final preview = await BilibiliPreviewService.instance.search(_titleText);
+      if (mounted && preview != null) {
+        setState(() => _bilibiliPreview = preview);
+      }
+    }
     try {
       if (widget.tmdbDetailLoader == null) {
         final config = await TmdbConfig.load();
@@ -1824,34 +1940,21 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
                     ),
                   ),
                   const SizedBox(height: 12),
-                  // 两颗按钮平铺一行：「加入追剧」+「一起看」各占一半，
-                  // 同高同色同一套圆角。之前一起看单独占一整行（还带着
-                  // 无限宽约束），在窄屏上被拉成一条细长条、白占一块高度。
+                  // 两颗按钮平铺一行：「加入追剧」+「刷剧」+「一起看」，
+                  // 同高同圆角；刷剧只在内联播放链完整且有可播集时出现，
+                  // 没有可播集时本行退回「加入追剧」+「一起看」两颗。
                   if (widget.inlineVideoPlayback &&
                       widget.contentLoader != null &&
                       _episodes.isNotEmpty)
                     Row(
                       children: [
                         Expanded(child: _followButton()),
+                        if (_shuajuAvailable) ...[
+                          const SizedBox(width: 8),
+                          Expanded(child: _shuajuButton()),
+                        ],
                         const SizedBox(width: 8),
-                        Expanded(
-                          child: MoyiGradientButton(
-                            key: const ValueKey('film-detail-watch-together'),
-                            label: '一起看',
-                            icon: Icons.theaters_outlined,
-                            height: 44,
-                            onPressed: () => openWatchTogether(
-                              context,
-                              title: _titleText,
-                              eps: _episodes,
-                              startIndex: _currentIndex.clamp(
-                                0,
-                                _episodes.length - 1,
-                              ),
-                              resolver: _resolveWatchTogetherSource,
-                            ),
-                          ),
-                        ),
+                        Expanded(child: _watchTogetherButton()),
                       ],
                     )
                   else
@@ -1870,15 +1973,11 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
                         onRefresh: _refreshDetail,
                         purifyEnabled: purifyEnabled,
                         onPurifyChanged: (value) {
-                          unawaited(
-                            PagePurifyPreferences.setEnabled(value),
-                          );
+                          unawaited(PagePurifyPreferences.setEnabled(value));
                           if (mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(
-                                content: Text(
-                                  value ? '页面净化已开启' : '页面净化已关闭',
-                                ),
+                                content: Text(value ? '页面净化已开启' : '页面净化已关闭'),
                               ),
                             );
                           }
@@ -1897,6 +1996,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
             ),
             // 选集与简介复用现有区（自带左右 16 间距，与上面对齐）。
             _episodeSection(),
+            // 海报视频来源 = B站且搜到预告时，选集下方挂一条 B站预告
+            // 入口（BV 页外跳，不占播放线路）。
+            if (_bilibiliPreview != null) _bilibiliPreviewRow(),
             _filmIntroSection(),
             // 短评区（三源聚合去重）：有番号才挂，拿不到整区
             // 隐藏；站内评论取站详情原字段。
@@ -2104,11 +2206,83 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     ];
   }
 
+  /// 磁力云播（影视区详情页磁力行尾播放钮）：115 离线优先（网盘
+  /// 里有直接播、没有提交离线后播），未登录 115 时走通用云播
+  /// 解析兜底，两条路都播不了给明确中文原因。番号为空时 115
+  /// 腿没法查盘，直接走兜底腿（只认磁力链）。就绪后经
+  /// pushPlayer 起播，Drama id 按番号/哈希固定（115 与兜底
+  /// 两腿共用），续播与选集与普通播放同一套链。
+  Future<void> _playFilmMagnet(String magnet) async {
+    if (_filmMagnetBusy) return;
+    final code = _filmCode;
+    setState(() => _filmMagnetBusy = true);
+    try {
+      MagnetPlayOutcome outcome;
+      final gateway = actressPan115GatewayOf(XiuxianAppRepository.shared);
+      if (gateway != null && code.trim().isNotEmpty) {
+        outcome = await MagnetOfflinePlayFlow.withFallback(
+          gateway,
+          resolveFallback: resolveMagnetViaParseCenter,
+        ).play(code: code, magnetUrls: [magnet]);
+      } else {
+        // 115 不可用或没有番号：只走通用云播解析兜底。
+        final fallback = await resolveMagnetViaParseCenter(
+          normalizeMagnetLink(magnet),
+        );
+        outcome = fallback.resolved
+            ? MagnetPlayOutcome.playable(url: fallback.url)
+            : MagnetPlayOutcome.failed(
+                fallback.hadSources
+                    ? '通用云播解析没能找到可播地址：请先登录 115 走离线播放，或换一条磁力再试'
+                    : '115 网盘不可用，也没有可用的通用解析源：请先登录 115，或在设置里添加解析源后再试',
+              );
+      }
+      if (!mounted) return;
+      switch (outcome.kind) {
+        case MagnetPlayOutcomeKind.playable:
+          final key = code.trim().isNotEmpty
+              ? code.trim()
+              : pan115InfoHashOf(magnet);
+          await pushPlayer<void>(
+            context,
+            detail: DramaDetail(
+              Drama(
+                id: 'magnet:$key',
+                source: 'magnet',
+                title: _titleText,
+                tags: code.trim().isNotEmpty ? [code.trim()] : const [],
+              ),
+              [
+                actress_models.Episode({
+                  'id': outcome.url,
+                  'title': '正片',
+                  'direct': true,
+                  'headers': outcome.headers,
+                }, 1),
+              ],
+            ),
+            initialIndex: 0,
+            repository: XiuxianAppRepository.shared,
+            store: LocalStore.instance,
+          );
+        case MagnetPlayOutcomeKind.needsLogin:
+        case MagnetPlayOutcomeKind.submitted:
+        case MagnetPlayOutcomeKind.downloading:
+        case MagnetPlayOutcomeKind.failed:
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(outcome.message)));
+      }
+    } finally {
+      if (mounted) setState(() => _filmMagnetBusy = false);
+    }
+  }
+
   /// 磁力区（2026-11-28 验收线：片库作品按番号反查到磁力就
   /// 要显示）：数据只认补全服务从女优库 detail 带回的
   /// magnetUrls 全量，库里没有就是不画、不编造。逐条列出，
-  /// 点按复制链接；115 离线播放在演员库作品详情里走（同一
-  /// 番号），这里只做显示与复制，不另接播放链。
+  /// 点按复制链接；行尾播放钮走磁力云播（115 离线优先，
+  /// 未登录时通用解析兜底）。
   List<Widget> _filmMagnetBlock() {
     final magnets = _fill?.magnets ?? const <String>[];
     if (magnets.isEmpty) return const [];
@@ -2133,7 +2307,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
             const SizedBox(height: 4),
             const Text(
               '这个番号在女优库里挂有磁力，点按任意一条复制链接；'
-              '要走 115 网盘播放，去演员库打开这部作品。',
+              '点行尾播放钮直接云播（115 离线优先，未登录时走通用解析）。',
               style: TextStyle(
                 fontSize: 12,
                 height: 1.5,
@@ -2171,10 +2345,15 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
                         ),
                       ),
                       const SizedBox(width: 8),
-                      const Icon(
-                        Icons.copy_outlined,
-                        size: 15,
-                        color: Colors.white54,
+                      IconButton(
+                        key: ValueKey('film-detail-db-magnet-play-$i'),
+                        icon: const Icon(
+                          Icons.play_circle_outline,
+                          size: 18,
+                          color: Colors.white70,
+                        ),
+                        tooltip: '云播这条磁力',
+                        onPressed: () => _playFilmMagnet(magnets[i]),
                       ),
                     ],
                   ),
@@ -2546,6 +2725,51 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     return EpisodeSource.fromResponse(payload);
   }
 
+  /// 「刷剧」入口（截图样式：线路按钮旁的棕色按钮）：进竖屏连续刷剧。
+  /// 只在内联播放链完整且有可播集时出现（见 [_shuajuAvailable]）。
+  Widget _shuajuButton() {
+    return FilledButton(
+      key: const ValueKey('film-detail-shuaju'),
+      onPressed: _shuajuAvailable ? () => unawaited(_openShuaju()) : null,
+      style: FilledButton.styleFrom(
+        backgroundColor: const Color(0xFF9C4A2F),
+        foregroundColor: Colors.white,
+        disabledBackgroundColor: Colors.white.withValues(alpha: 0.12),
+        disabledForegroundColor: Colors.white54,
+        elevation: 0,
+        minimumSize: const Size(0, 44),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+      ),
+      child: const Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Icons.play_arrow_rounded, size: 18),
+          SizedBox(width: 4),
+          Text('刷剧'),
+        ],
+      ),
+    );
+  }
+
+  Widget _watchTogetherButton() {
+    return MoyiGradientButton(
+      key: const ValueKey('film-detail-watch-together'),
+      label: '一起看',
+      icon: Icons.theaters_outlined,
+      height: 44,
+      onPressed: () => openWatchTogether(
+        context,
+        title: _titleText,
+        eps: _episodes,
+        startIndex: _currentIndex.clamp(0, _episodes.length - 1),
+        resolver: _resolveWatchTogetherSource,
+      ),
+    );
+  }
+
   /// 「加入追剧」：就是详情页原来的收藏（写本机书架），换成魔蚁主题的
   /// 粉紫渐变按钮 + 白字 + 下拉箭头。点按切换收藏态，箭头只作版式。
   Widget _followButton() {
@@ -2585,18 +2809,16 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
       await Share.share(_toolsShareText());
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('分享失败，请重试')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('分享失败，请重试')));
     }
   }
 
   Future<void> _copyDetailLink() async {
     await Clipboard.setData(ClipboardData(text: _toolsCopyText()));
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('已复制')),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('已复制')));
   }
 
   /// 刷新详情：详情重载完才报「已刷新」；重载内部已吞错，不抛。
@@ -2604,9 +2826,8 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     await _loadDetail();
     if (_isFilmSite) await _loadFilmDetail();
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('已刷新')),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('已刷新')));
   }
 
   /// 影视区本片剧照：取详情页自带剧照（`FilmSiteDetail.stills`），横排

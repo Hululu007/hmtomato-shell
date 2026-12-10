@@ -14,6 +14,7 @@ import 'services/drama_sites.dart';
 import 'services/web_page_fetch.dart';
 import 'services/net_resilience.dart';
 import 'services/platform_channel.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter/services.dart';
@@ -37,7 +38,9 @@ import 'pages/drama_page.dart';
 import 'pages/library_page.dart';
 import 'pages/live_page.dart';
 import 'pages/mine_page.dart';
+import 'pages/service_center_page.dart';
 import 'actress/actress_nvku_page.dart';
+import 'cloud_drive/tg_bot_magnet.dart';
 import 'actress/actress_adapter_repository.dart';
 import 'actress/actress_adapter_store.dart';
 import 'actress/actress_mytv_bind.dart';
@@ -53,6 +56,10 @@ import 'services/audio_download_store.dart';
 import 'services/audio_floating_routes.dart';
 import 'services/drama_cache_preferences.dart';
 import 'services/episode_still_preferences.dart';
+import 'services/detail_wallpaper_scope.dart';
+import 'services/poster_video_source_preferences.dart';
+import 'services/site_icon_pack.dart';
+import 'services/source_icon_store.dart';
 import 'services/audio_preferences.dart';
 import 'services/player_preferences.dart';
 import 'services/player_layout_preferences.dart';
@@ -82,15 +89,18 @@ import 'services/zakatv_builtin.dart';
 import 'services/short_series_font_scale.dart';
 import 'services/playlet_share.dart';
 import 'services/poster_cache.dart';
+import 'services/list_scroll_smooth.dart';
 import 'services/actress_fav_store.dart';
 import 'services/shelf_store.dart';
+import 'services/follow_checker.dart';
 import 'services/follow_store.dart';
 import 'services/watch_stats_store.dart';
 import 'services/swipe_guide_store.dart';
 import 'services/local_media_proxy.dart';
 import 'services/local_proxy_preferences.dart';
 import 'services/local_proxy_route.dart';
-import 'services/system_proxy.dart';
+import 'services/proxy_settings.dart';
+import 'services/proxy_auto.dart';
 import 'actress/actress_nav_avatar.dart';
 import 'widgets/editable_bottom_nav_bar.dart';
 import 'widgets/external_intake_presenter.dart';
@@ -128,6 +138,11 @@ Future<void> main() async {
         AppLog.e('main', '启动装配失败，继续挂载界面', error: error, stack: stack);
       }
       unawaited(ImportJobService.instance.ensureStartupChecked());
+      // TG 机器人磁力后台预拉取（2026-12-10）：启动先拉一次
+      // 机器人里的磁力进收件箱缓存，之后每 30 分钟再拉一次，
+      // 磁力入库弹层打开时直接有；没保存 key 时静默不跑，
+      // 失败只记日志、不挡启动（见 TgBotMagnetInbox）。
+      unawaited(TgBotMagnetInbox.instance.startBackgroundRefresh());
       runApp(const ProviderScope(child: FqApp()));
     }
 
@@ -137,18 +152,20 @@ Future<void> main() async {
       await AuthGate.instance.killProcess();
     }
     if (!auth.allowed) {
-      runApp(AuthBlockApp(
-        message: auth.message ?? '鉴权异常',
-        onRetry: () async {
-          final again = await AuthGate.instance.enforce();
-          if (again.verdict == AuthVerdict.tampered) {
-            await AuthGate.instance.killProcess();
-          }
-          if (!again.allowed) return again.message ?? '鉴权异常';
-          await bootAfterAuth();
-          return null;
-        },
-      ));
+      runApp(
+        AuthBlockApp(
+          message: auth.message ?? '鉴权异常',
+          onRetry: () async {
+            final again = await AuthGate.instance.enforce();
+            if (again.verdict == AuthVerdict.tampered) {
+              await AuthGate.instance.killProcess();
+            }
+            if (!again.allowed) return again.message ?? '鉴权异常';
+            await bootAfterAuth();
+            return null;
+          },
+        ),
+      );
       return;
     }
     // 装配失败不许挡住界面：记一条错误后照常 runApp，各页面自行退化。
@@ -191,9 +208,8 @@ Future<void> _prepareRuntime() async {
   // 插件回 false 表示没能调起选择器（没有可分享的应用），必须原样返回：
   // 「调不起来」与「已分享」是两件事。
   SharePlusLite.handler = ({required title, required text}) async {
-    final launched = await const AppMethodChannel(
-      'fqapp/share',
-    ).invokeMethod<bool>('shareText', {'title': title, 'text': text});
+    final launched = await const AppMethodChannel('fqapp/share')
+        .invokeMethod<bool>('shareText', {'title': title, 'text': text});
     return launched ?? false;
   };
   // Rust 核心日志的读取入口：日志页「Rust」视图读 runtime_dir/rust.log。
@@ -267,6 +283,9 @@ Future<void> _initializeLocalData() async {
     optional(() async {
       await FollowStore.instance.init();
       await WatchStatsStore.instance.init();
+      // 追番查新器接站源（B-B4）：女优类关注走 JavDB 网页搜索，
+      // 其余类暂无绑定站源走降级（不更新基线、不误报）。
+      FollowStore.instance.checker ??= buildSiteFollowChecker();
     }),
     // 「上滑查看更多视频」的一次性标记同样是可选数据：读不到就当没弹过，
     // 弹一次的语义退化成「本次启动弹一次」也不能拖住启动。
@@ -312,6 +331,11 @@ Future<void> _initializeLocalData() async {
   // 详情页选集剧照开关（影视区 16:9 剧照瓦片）：读盘失败按默认开启，
   // 详情页 build 时就能拿到真值，不会先按文案格画一遍再跳版式。
   unawaited(EpisodeStillPreferences.instance.load());
+  // 海报视频来源（TMDB / B站）与源图标包、单站自定义图标：启动即读盘，
+  // 详情页与站点列表首帧就按用户选的来源/包画，不先闪默认再跳。
+  unawaited(PosterVideoSourcePreferences.instance.load());
+  unawaited(SiteIconPackService.instance.load());
+  unawaited(SourceIconStore.instance.load());
   // 本地代理（FongMiTV 同款）：开关默认开，启动时读盘、开着就起服务
   // （9978 起找空闲端口），关着就不起；/proxy 的 do/siteKey 分发同
   // 时接线。失败只退化为「本次启动不常驻」，播放时按需再起，不挡启动。
@@ -388,6 +412,17 @@ Future<void> _initializeLocalData() async {
   } catch (error, stack) {
     AppLog.w('startup', '插件系统接线失败，插件功能本会话不可用', error: error, stack: stack);
   }
+  // 内置代理设置（一期）：读盘并按「手动＞系统＞直连」裁决应用一次
+  // 出口；失败退化为直连继续，不拖启动。
+  unawaited(ProxySettingsStore.instance.load());
+  // 自动代理（二期）：读盘恢复节点／订阅／开关，有节点时启动测活
+  // 并应用最优节点；之后每 10 分钟定期测活切换。失败退化为当前
+  // 出口继续，不拖启动。
+  unawaited(
+    ProxyAutoService.instance.load().then((_) {
+      ProxyAutoService.instance.startPeriodic();
+    }),
+  );
   // 短剧切后台悬浮窗开关（#24）：异步读取，失败退化为默认关闭。
   unawaited(PlayerPreferences.loadFloatingWindow());
   // 系统画中画「按 Home 自动进窗」开关：异步读取，失败退化为默认关闭。
@@ -409,10 +444,11 @@ Future<void> _initializeLocalData() async {
         online: view.online,
         metered: view.metered,
       );
-      // 网络变化时重新应用出口代理：用户开关 VPN/梯子后，系统代理变了，
-      // 核心的出口要跟着变（有代理走代理、无代理传空串回直连）；失败不抛、
-      // 不影响下载队列的门控。
-      unawaited(SystemProxyService.applyEgressProxy());
+      // 网络变化时重新裁决出口：用户开关 VPN/梯子后，系统代理变了，
+      // 出口要跟着变（手动代理优先、其次系统代理、无代理回直连）；
+      // 统一经代理设置层裁决，不再直接下发系统代理，避免冲掉手动
+      // 设置；失败不抛、不影响下载队列的门控。
+      unawaited(ProxySettingsStore.instance.reapply());
     });
   } catch (_) {
     // 监听连通性只为自动暂停下载；拿不到不构成启动失败，但值得留一条记录，
@@ -421,6 +457,10 @@ Future<void> _initializeLocalData() async {
   }
   // 海报缓存的字节预算清扫：超额时删最旧的图。失败不影响任何页面。
   unawaited(PosterCache.instance.enforceBudget());
+  // 列表滑动：内存解码图上限提到 192MB / 500 张（默认 100MB 下长滑
+  // 150 张就逐出重解），与磁盘 256MB 预算同量级；小米 TRIM 通道仍可
+  // 随时清掉内存缓存，不动磁盘。见 list_scroll_smooth.dart。
+  ListScrollSmooth.configureImageCache();
   // 小米澎湃 OS 公平运行内存：注册 TRIM/KILL 通道回调。必须在启动时构造，
   // 否则广播到达时 Dart 侧还没有处理函数，原生侧只能按“未处理”回。
   // 注册失败只退化为「无公平内存回调」，不许拖住启动（20261129 加固）。
@@ -544,6 +584,7 @@ class _FqAppState extends State<FqApp> {
                 oledModeNotifier,
                 backgroundNotifier,
                 skinNotifier,
+                DetailWallpaperScope.instance.depth,
               ]),
               builder: (context, _) {
                 final oled = oledModeNotifier.value;
@@ -577,9 +618,12 @@ class _FqAppState extends State<FqApp> {
                     );
                     // 图片背景：图片铺满 + 半透明罩（浅色罩白、深色罩黑），
                     // 正文颜色按主题亮度来，罩住后仍可读；墨水屏不铺图。
+                    // 详情页打开时不铺：详情页自带海报/剧照背景，首页壁纸
+                    // 再铺一层会跟海报割裂（见 DetailWallpaperScope）。
                     if (!eink &&
                         background.isImage &&
-                        background.imagePath != null) {
+                        background.imagePath != null &&
+                        !DetailWallpaperScope.instance.suppressed) {
                       final isDark =
                           Theme.of(context).brightness == Brightness.dark;
                       final scrim = isDark ? Colors.black : Colors.white;
@@ -823,8 +867,7 @@ class _RootShellState extends State<RootShell>
       return const Center(
         child: Padding(
           padding: EdgeInsets.all(32),
-          child: Text('演员库未安装\n到插件市场安装「演员库」插件后显示',
-              textAlign: TextAlign.center),
+          child: Text('演员库未安装\n到插件市场安装「演员库」插件后显示', textAlign: TextAlign.center),
         ),
       );
     }
@@ -832,8 +875,7 @@ class _RootShellState extends State<RootShell>
       return const Center(
         child: Padding(
           padding: EdgeInsets.all(32),
-          child: Text('18 成人内容未开启\n到设置里打开后显示演员库',
-              textAlign: TextAlign.center),
+          child: Text('18 成人内容未开启\n到设置里打开后显示演员库', textAlign: TextAlign.center),
         ),
       );
     }
@@ -967,9 +1009,8 @@ class _RootShellState extends State<RootShell>
   Future<void> _onHideNavTab(String id) async {
     final ok = await _bottomNavPrefs.hide(id);
     if (!ok && mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('至少保留一个页签')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('至少保留一个页签')));
     }
   }
 
@@ -1306,6 +1347,7 @@ class _RootShellState extends State<RootShell>
                   onBrowse: () => desktopTab.value = 1,
                   onFindDrama: () => desktopTab.value = 2,
                 ),
+                const ServiceCenterPage(),
                 const MinePage(),
               ],
             ),
@@ -1553,6 +1595,7 @@ class _RootShellState extends State<RootShell>
                   onBrowse: () => setState(() => _index = 1),
                   onFindDrama: () => setState(() => _index = 2),
                 ),
+                const ServiceCenterPage(),
                 const MinePage(),
               ],
             ),

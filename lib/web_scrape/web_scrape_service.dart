@@ -1,8 +1,7 @@
 // 移植自 NexHub（https://github.com/nexhub-app/NexHub，提交 37ddbdd，Apache-2.0）。
 // 原始路径：lib/core/scraper/web_scrape_service.dart。
-// 移植状态：改编——HttpFetcher（dio）未随本批移植，抓取改走本树现有
-// package:http（与红果等 Dart 直取客户端同款的 plain http.Client，
-// 系统代理只交给 Rust 核心与 jar 侧、VPN 走网络层，见下方抓取层注释）
+// 移植状态：改编——HttpFetcher（dio）未随本批移植，抓取改走本树
+// package:http（客户端经统一出口工厂造，见下方抓取层注释）
 // + gbk_codec 的 decodeHttpBody 解码；验证页判定改走随本批移植的
 // VerificationDetector，命中时同样抛 VerificationRequiredException，契约不变。
 // 抽取逻辑（ScrapeMode/ScrapeResult/ScrapeLink 与各模式分支）与原文一致；
@@ -16,6 +15,7 @@ library;
 
 import 'package:http/http.dart' as http;
 
+import '../services/egress_http.dart';
 import '../services/gbk_codec.dart';
 import 'html_utils.dart';
 import 'verification_detector.dart';
@@ -79,17 +79,16 @@ typedef ScrapeFetcher = Future<ScrapeFetchResponse> Function(String url);
 
 /// 抓取层默认实现：`package:http` GET + 浏览器 UA + 30 秒超时。
 ///
-/// 代理说明（实施前已核对本树现有链路）：本树 Dart 侧直取客户端（红果、
-/// 各果站、MacCMS 等）一律用 plain `http.Client()`，没有任何一处给 Dart
-/// 的 http 配代理；系统代理只由 SystemProxyService 交给 Rust 核心与 jar
-/// 侧，Dart 直取靠用户 VPN 走网络层。本抓取沿用同一写法，不另发明代理
-/// 配置；[client] 可注入（测试用假客户端），不传时每次请求新建并关闭。
+/// 代理说明（内置代理一期已改）：默认客户端改经统一出口工厂
+/// [EgressHttp.createClient] 造——当前出口（手动＞系统＞直连）对本
+/// 抓取链生效，出口连不上时按设置回落直连重试一次。[client] 仍可
+/// 注入（测试用假客户端），不传时每次请求新建并关闭。
 Future<ScrapeFetchResponse> fetchScrapeResponse(
   String url, {
   http.Client? client,
 }) async {
   final owned = client == null;
-  final httpClient = client ?? http.Client();
+  final httpClient = client ?? EgressHttp.createClient();
   try {
     final response = await httpClient
         .get(
@@ -169,8 +168,12 @@ class WebScrapeService {
 
   /// 抓取 [url] 并按 [mode] 抽取内容。
   ///
-  /// 相对地址会自动基于 [url] 解析为绝对地址。命中验证特征时抛出
-  /// [VerificationRequiredException]（由调用方决定报错指引或跳转验证）。
+  /// C-B1 净化接线：抽取走 [HtmlUtils.clean] 净化后的 HTML（总开关
+  /// 关时 clean 只去 script/style 等噪声、不跑启发式）。标题仍从
+  /// 原文取（clean 会去 head），[ScrapeResult.html] 仍存原文
+  /// （一键生成 py 的探测依据）；video 模式走原文——clean 会去
+  /// iframe，而 iframe 是视频源载体，且 video 模式只出 URL 不
+  /// 渲染页面，净化对其无意义。
   Future<ScrapeResult> scrape(String url, ScrapeMode mode) async {
     final fetch = _fetchHtml;
     final response = fetch != null
@@ -187,10 +190,13 @@ class WebScrapeService {
     }
 
     final pageTitle = HtmlUtils.query(html, 'title');
+    // 抽取用净化后 HTML；video 模式例外（见方法注释）。
+    final extractHtml =
+        mode == ScrapeMode.video ? html : HtmlUtils.clean(html);
 
     switch (mode) {
       case ScrapeMode.general:
-        final links = HtmlUtils.elements(html, 'a')
+        final links = HtmlUtils.elements(extractHtml, 'a')
             .map(
               (e) => ScrapeLink(
                 text: e.text.trim(),
@@ -209,11 +215,11 @@ class WebScrapeService {
       case ScrapeMode.novel:
       case ScrapeMode.article:
         final paragraphs = HtmlUtils.queryAll(
-          html,
+          extractHtml,
           'p',
         ).where((s) => s.trim().length > 1).toList();
         final imageUrls = mode == ScrapeMode.article
-            ? _extractImages(html)
+            ? _extractImages(extractHtml)
                   .map((s) => absolutize(s))
                   .where((s) => s != null)
                   .cast<String>()
@@ -228,7 +234,7 @@ class WebScrapeService {
         );
 
       case ScrapeMode.comic:
-        final imageUrls = _extractImages(html)
+        final imageUrls = _extractImages(extractHtml)
             .map((s) => absolutize(s))
             .where((s) => s != null)
             .cast<String>()
@@ -241,7 +247,7 @@ class WebScrapeService {
         );
 
       case ScrapeMode.video:
-        final videoUrls = _extractVideos(html)
+        final videoUrls = _extractVideos(extractHtml)
             .map((s) => absolutize(s))
             .where((s) => s != null)
             .cast<String>()

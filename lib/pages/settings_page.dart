@@ -1,5 +1,6 @@
 import '../services/desktop_platform.dart';
 import '../widgets/desktop_settings_body.dart';
+
 import 'dart:async';
 import 'dart:io';
 
@@ -12,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import '../services/app_skin.dart';
 import '../services/app_theme.dart';
 import '../services/audio_preferences.dart';
+import '../services/proxy_settings.dart';
 import '../services/native_player.dart';
 import '../services/player_enhance.dart';
 import '../services/builtin_core_mode.dart';
@@ -24,6 +26,7 @@ import '../services/library_store.dart';
 import '../services/live_settings.dart';
 import '../services/midnight_gate.dart';
 import '../services/player_menu_preferences.dart';
+import '../services/page_purify.dart';
 import '../services/subtitle_online.dart';
 import '../services/site_health.dart';
 import '../widgets/settings/settings_widgets.dart';
@@ -34,19 +37,25 @@ import 'app_update_page.dart';
 import 'bytevc2_verify_page.dart';
 import 'cached_books_page.dart';
 import 'cached_dramas_page.dart';
-import 'content_filter_page.dart';
 import 'cultivation_titles_page.dart';
 import 'hongguo_device_page.dart';
 import 'hongguo_login_page.dart';
 import 'hongguo_route_status_page.dart';
+import 'leekos_player_settings_page.dart';
 import 'library_backup_page.dart';
+import 'ai_source_page.dart';
 import 'onekey_py_page.dart';
 import 'parse_center_page.dart';
+import 'proxy_settings_page.dart';
 import 'settings_category_page.dart';
+import 'site_icon_pack_page.dart';
 import 'source_management_page.dart';
 import 'system_tts_settings_page.dart';
 import 'text_replacement_page.dart';
+import 'tmdb_settings_page.dart';
+
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
+
 import '../widgets/xp/xp_window_kit.dart';
 import '../widgets/xp/xp_dialog_shell.dart';
 
@@ -60,15 +69,22 @@ class SettingsPage extends StatelessWidget {
     // 开关读的是 ValueNotifier：先把持久化的值读出来，读到后自动重绘。
     unawaited(BookOpenPreferences.instance.load());
     unawaited(LiveSettingsStore.instance.load());
+    // 内置代理不在设置首页 build 里触发 load：出口应用已在启动时
+    // 由 main 统一做，进代理设置页时再读；首页行只读状态标签，
+    // 避免每次重建都去读系统代理（还会在测试里留悬挂计时器）。
     final categories = <SettingsCategory>[
       SettingsCategory(
         icon: LucideIcons.palette,
         title: '外观',
-        subtitle: '主题风格、主题模式、OLED 纯黑、背景主题',
+        subtitle: '主题风格、主题模式、OLED 纯黑、背景主题、选集剧照、底部导航',
         // 用 builder 而不是固定 items：切到深色 / 切回浅色后，分类页重建
         // 时会重新判定，OLED 行不必退出重进就能出现或消失。
         // 播放页布局已按改造批迁进播放器「更多」菜单（设置值不丢、
         // 仍是 PlayerLayoutPreferences 同一支偏好）。
+        // 2026-12-10 设置分类重排（1280）：播放预览、自动字幕、字幕显示、
+        // 18 成人内容、内容过滤已按功能迁出本分类（见下「播放」「字幕」
+        // 「内容」三类），本分类只留主题 / 布局 / 显示类；各行偏好本体
+        // 与默认值均不动，只改分组归属。
         itemsBuilder: (context) => [
           _themeModeItem(),
           _skinItem(),
@@ -79,11 +95,6 @@ class SettingsPage extends StatelessWidget {
           _backgroundItem(),
           _backgroundAnimationItem(),
           _episodeStillsItem(),
-          _filmStripPreviewItem(),
-          _autoSubtitleItem(),
-          _subtitleVisibleItem(),
-          _adultContentItem(),
-          _contentFilterItem(),
           if (!isWindowsDesktop)
             SettingsItem(
               icon: LucideIcons.layout_grid,
@@ -95,6 +106,41 @@ class SettingsPage extends StatelessWidget {
               ),
             ),
         ],
+      ),
+      SettingsCategory(
+        icon: LucideIcons.play,
+        title: '播放',
+        subtitle: '播放预览、音频输出设备',
+        items: [
+          _filmStripPreviewItem(),
+          // LeekOS 播放设置页（内核/悬浮窗/分类开关/字幕）：原分支在设置页
+          // 新建「播放」分类入口；重排批已建同名「播放」类，入口并入本类，
+          // 不重复建类（2026-12-10 集成解）。
+          SettingsItem(
+            icon: LucideIcons.play,
+            title: '播放设置',
+            subtitle: '内核 / 悬浮窗形态大小 / 分类开关 / 字幕',
+            onTap: (context, _) => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const LeekosPlayerSettingsPage(),
+              ),
+            ),
+          ),
+          if (!isWindowsDesktop) _audioOutputItem(),
+        ],
+      ),
+      SettingsCategory(
+        icon: LucideIcons.captions,
+        title: '字幕',
+        subtitle: '自动字幕、字幕显示',
+        items: [_autoSubtitleItem(), _subtitleVisibleItem()],
+      ),
+      SettingsCategory(
+        icon: LucideIcons.shield_alert,
+        title: '内容',
+        subtitle: '成人内容开关、页面净化',
+        items: [_adultContentItem(), _pagePurifyItem()],
       ),
       SettingsCategory(
         icon: LucideIcons.book_open,
@@ -181,7 +227,8 @@ class SettingsPage extends StatelessWidget {
               MaterialPageRoute(builder: (_) => const HongguoRouteStatusPage()),
             ),
           ),
-          if (!isWindowsDesktop) _audioOutputItem(),
+          // 2026-12-10 设置分类重排（1280）：「音频输出设备」已按功能
+          // 迁入新建的「播放」分类，本分类不再重复挂同一行。
         ],
       ),
       SettingsCategory(
@@ -223,6 +270,15 @@ class SettingsPage extends StatelessWidget {
               MaterialPageRoute(builder: (_) => const HongguoDevicePage()),
             ),
           ),
+          SettingsItem(
+            icon: LucideIcons.film,
+            title: 'TMDB',
+            subtitle: 'TMDB key 与海报视频来源（TMDB / B站）',
+            onTap: (context, _) => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const TmdbSettingsPage()),
+            ),
+          ),
         ],
       ),
       SettingsCategory(
@@ -240,12 +296,30 @@ class SettingsPage extends StatelessWidget {
             ),
           ),
           SettingsItem(
+            icon: LucideIcons.shapes,
+            title: '源图标包',
+            subtitle: '徽章包切换、整包下载到本地、单站自定义图标',
+            onTap: (context, _) => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const SiteIconPackPage()),
+            ),
+          ),
+          SettingsItem(
             icon: LucideIcons.wand_sparkles,
             title: '一键写PY',
             subtitle: '输网址自动生成 py 并导入站源管理',
             onTap: (context, _) => Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const OneKeyPyPage()),
+            ),
+          ),
+          SettingsItem(
+            icon: LucideIcons.wand_sparkles,
+            title: 'AI 写源 / 改源',
+            subtitle: '写新源、改旧源：模板探测生成，壳内未接 AI 模型',
+            onTap: (context, _) => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const AiSourcePage()),
             ),
           ),
           _siteHealthEnabledItem(),
@@ -307,6 +381,12 @@ class SettingsPage extends StatelessWidget {
           ),
           _clearHistItem(),
         ],
+      ),
+      SettingsCategory(
+        icon: LucideIcons.network,
+        title: '网络',
+        subtitle: '内置代理与出口设置',
+        items: [_proxyItem()],
       ),
       SettingsCategory(
         icon: LucideIcons.cpu,
@@ -482,16 +562,14 @@ class SettingsPage extends StatelessWidget {
         }
         final entries = await registry.addLegadoImport(effective);
         if (!context.mounted) return;
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('已导入 ${entries.length} 个书源')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('已导入 ${entries.length} 个书源')));
         return;
       }
       switch (classifyBookSourceInput(effective)) {
         case BookSourceImportKind.invalid:
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(const SnackBar(content: Text('输入内容不是有效的书源')));
+          ScaffoldMessenger.of(context)
+              .showSnackBar(const SnackBar(content: Text('输入内容不是有效的书源')));
         case BookSourceImportKind.remote:
           final entries = await registry.addLegadoRemote(effective.trim());
           if (!context.mounted) return;
@@ -507,9 +585,8 @@ class SettingsPage extends StatelessWidget {
       }
     } catch (e) {
       if (!context.mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('导入失败：$e')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('导入失败：$e')));
     }
   }
 
@@ -613,9 +690,8 @@ class SettingsPage extends StatelessWidget {
       }
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('主题风格已切换，但未能保存')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('主题风格已切换，但未能保存')));
       }
     }
   }
@@ -725,9 +801,8 @@ class SettingsPage extends StatelessWidget {
       }
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('外观已更新，但未能保存')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('外观已更新，但未能保存')));
       }
     }
   }
@@ -778,7 +853,6 @@ class SettingsPage extends StatelessWidget {
     ),
   );
 
-
   /// 音频输出设备（批7 核对）：媒体路由由安卓系统策略决定
   /// （蓝牙/有线接入即自动切、断开回扬声器），应用内没有可靠
   /// 的强制切换口径（多内核播放器各走各的音频链，强切只会
@@ -819,9 +893,7 @@ class SettingsPage extends StatelessWidget {
               final opened = await NativePlayer.openSoundSettings();
               if (!opened && context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('系统声音设置打不开，请手动前往：系统设置 → 声音'),
-                  ),
+                  const SnackBar(content: Text('系统声音设置打不开，请手动前往：系统设置 → 声音')),
                 );
               }
             },
@@ -872,6 +944,27 @@ class SettingsPage extends StatelessWidget {
     ),
   );
 
+  /// 页面净化总开关（默认开，B-B5）：网页爬取抽取前去广告/弹窗/
+  /// 悬浮层，详情工具行同款开关；关=只去 script/style 等噪声。
+  SettingsItem _pagePurifyItem() => SettingsItem(
+    icon: LucideIcons.sparkles,
+    title: '页面净化',
+    subtitle: '网页爬取时去掉广告、弹窗与悬浮层',
+    trailingBuilder: (context) => ValueListenableBuilder<bool>(
+      valueListenable: PagePurifyPreferences.enabled,
+      builder: (context, value, _) => SettingsSwitch(
+        value: value,
+        semanticLabel: '页面净化',
+        onChanged: (v) => unawaited(PagePurifyPreferences.setEnabled(v)),
+      ),
+    ),
+    onTap: (context, setState) => unawaited(
+      PagePurifyPreferences.setEnabled(
+        !PagePurifyPreferences.enabled.value,
+      ),
+    ),
+  );
+
   /// 18 成人内容开关：默认关闭，关=成人站点/短剧成人档/演员库/
   /// 搜索推荐成人条目全部隐藏；开=恢复显示。切换即时生效。
   SettingsItem _adultContentItem() => SettingsItem(
@@ -888,18 +981,6 @@ class SettingsPage extends StatelessWidget {
     ),
     onTap: (context, setState) =>
         unawaited(MidnightGate.setEnabled(!MidnightGate.activated.value)),
-  );
-
-  /// 内容过滤（2026-12-09 用户令）：关键词/番号前缀/女优黑名单、
-  /// 最短时长、已看隐藏、弱化模式，进管理页编辑名单。
-  SettingsItem _contentFilterItem() => SettingsItem(
-    icon: LucideIcons.ban,
-    title: '内容过滤',
-    subtitle: '关键词/番号前缀/女优黑名单、最短时长、已看隐藏',
-    onTap: (context, _) => Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => const ContentFilterPage()),
-    ),
   );
 
   /// OLED 纯黑：画布纯黑省电，卡片 / 弹层保持近黑，靠描边撑住层次。
@@ -930,9 +1011,8 @@ class SettingsPage extends StatelessWidget {
       }
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('OLED 纯黑已更新，但未能保存')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('OLED 纯黑已更新，但未能保存')));
       }
     }
   }
@@ -995,9 +1075,8 @@ class SettingsPage extends StatelessWidget {
       }
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('背景动效已更新，但未能保存')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('背景动效已更新，但未能保存')));
       }
     }
   }
@@ -1066,9 +1145,8 @@ class SettingsPage extends StatelessWidget {
         file = await ImagePicker().pickImage(source: ImageSource.gallery);
       } catch (e) {
         if (context.mounted) {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(SnackBar(content: Text('选图失败：$e')));
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text('选图失败：$e')));
         }
         return;
       }
@@ -1084,9 +1162,8 @@ class SettingsPage extends StatelessWidget {
         imagePath = dest.path;
       } catch (_) {
         if (context.mounted) {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(const SnackBar(content: Text('图片保存失败，背景未改')));
+          ScaffoldMessenger.of(context)
+              .showSnackBar(const SnackBar(content: Text('图片保存失败，背景未改')));
         }
         return;
       }
@@ -1107,9 +1184,8 @@ class SettingsPage extends StatelessWidget {
       }
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('背景已更新，但未能保存')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('背景已更新，但未能保存')));
       }
     }
   }
@@ -1309,6 +1385,36 @@ class SettingsPage extends StatelessWidget {
 
   /// 总开关（默认开）：按搜索 / 详情 / 播放成功率学习站点健康度，
   /// 供搜索调度与选站弹窗状态点使用；关时不打点不排序。
+  /// 内置代理入口：尾部实时显示当前出口形态（直连／系统代理／
+  /// 手动代理），点进代理设置页细调。
+  SettingsItem _proxyItem() => SettingsItem(
+    icon: LucideIcons.network,
+    title: '内置代理',
+    subtitle: '手动代理、系统代理与直连的出口设置',
+    trailingBuilder: (context) => ValueListenableBuilder<String>(
+      valueListenable: ProxySettingsStore.instance.statusLabel,
+      builder: (context, value, _) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            value,
+            style: TextStyle(fontSize: 13, color: moyiMutedOnDark),
+          ),
+          const SizedBox(width: 4),
+          Icon(
+            LucideIcons.chevron_right,
+            size: 18,
+            color: moyiMutedOnDark,
+          ),
+        ],
+      ),
+    ),
+    onTap: (context, _) => Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const ProxySettingsPage()),
+    ),
+  );
+
   SettingsItem _siteHealthEnabledItem() => SettingsItem(
     icon: LucideIcons.activity,
     title: '站点健康排序',
@@ -1377,15 +1483,13 @@ class SettingsPage extends StatelessWidget {
     try {
       await action();
       if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('已清空')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('已清空')));
       }
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('清空失败，请重试')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('清空失败，请重试')));
       }
     }
   }

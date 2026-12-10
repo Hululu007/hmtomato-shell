@@ -120,6 +120,29 @@ String episodeTileLabel({
   return '${index + 1}';
 }
 
+/// 播放选集方块格的第二行（信息密度行）：集名是真名（不是纯序号、不是
+/// 「第 N 集」、不是清晰度档名）时显示集名片段；否则显示状态——已看 /
+/// 新。预告 / 高光已在第一行文案里（见 [episodeTileLabel]），第二行不
+/// 再重复。返回 null 时格子只画一行。
+String? episodeTileSubline({
+  required int index,
+  required String title,
+  required bool watched,
+  required bool newlyUpdate,
+}) {
+  final text = title.trim();
+  final quality = text.toUpperCase();
+  if (text.isNotEmpty &&
+      text != '第${index + 1}集' &&
+      !RegExp(r'^\d+$').hasMatch(text) &&
+      !_qualityLabelPattern.hasMatch(quality)) {
+    return text;
+  }
+  if (watched) return '已看';
+  if (newlyUpdate) return '新';
+  return null;
+}
+
 /// 官方「新」角标（`bbw.xml:2-10`：18x18dp 容器、圆角 6dp、底
 /// `@color/aom`=#1AFA6725、内文 `@string/e0f`=「新」）。
 ///
@@ -159,10 +182,7 @@ class _HeaderCoverFallback extends StatelessWidget {
         color: moyiDarkCardFill,
         borderRadius: BorderRadius.circular(6),
       ),
-      child: Icon(
-        Icons.movie_creation_outlined,
-        color: moyiMutedOnDark,
-      ),
+      child: Icon(Icons.movie_creation_outlined, color: moyiMutedOnDark),
     );
   }
 }
@@ -546,11 +566,19 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
     Widget? contents;
     final body = LayoutBuilder(
       builder: (context, constraints) {
+        // 方块视图：格子是正方形（宽 = 高），一行序号 + 一行信息
+        // （集名 / 已看 / 新），一屏放更多集。`_tileHeight` 同时是
+        // 居中定位与滚动联动的步长，改宽高比要同步改这里。
+        // 大字号下限：两行文案高 = 首行 14 + 次行 10×1.3，按字号缩放；
+        // 默认字号下 34.5 < 44 不动方块尺寸，大字号时格子加高防溢出
+        // （2026-12-10 集成解：窄屏 2× 字号下溢出 22px；实测默认字体
+        // 14px 行高约 1.43×字号，此处取 1.5 留余量）。
         _tileHeight = math.max(
-          44.0,
-          ((constraints.maxWidth - 24 - (_columns - 1) * 8) / _columns) *
-              52 /
-              53,
+          math.max(
+            44.0,
+            (constraints.maxWidth - 24 - (_columns - 1) * 8) / _columns,
+          ),
+          scale.scale(14) * 1.5 + scale.scale(13),
         );
         _locateEpisode();
         if (widget.embedded) {
@@ -697,7 +725,11 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
                 ),
               ),
               if (widget.onOpenRelateBook != null)
-                Icon(LucideIcons.chevron_right, size: 18, color: moyiMutedOnDark),
+                Icon(
+                  LucideIcons.chevron_right,
+                  size: 18,
+                  color: moyiMutedOnDark,
+                ),
             ],
           ),
         ),
@@ -796,6 +828,13 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
       watched: widget.watched.contains(index),
       newlyUpdate: episode.newlyUpdate,
     );
+    final subline = episodeTileSubline(
+      index: index,
+      title: episode.title,
+      watched: widget.watched.contains(index),
+      newlyUpdate: episode.newlyUpdate,
+    );
+    final textColor = _episodeTextColor(state, palette);
     return Semantics(
       key: ValueKey('story-episode-$index'),
       label: '第 ${index + 1} 集',
@@ -818,19 +857,39 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
           child: Stack(
             children: [
               Center(
-                child: Text(
-                  episodeTileLabel(
-                    index: index,
-                    trailer: episode.trailer,
-                    highlight: episode.highlight,
-                    title: episode.title,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: state.weight,
-                    color: _episodeTextColor(state, palette),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        episodeTileLabel(
+                          index: index,
+                          trailer: episode.trailer,
+                          highlight: episode.highlight,
+                          title: episode.title,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: state.weight,
+                          color: textColor,
+                        ),
+                      ),
+                      if (subline != null)
+                        Text(
+                          subline,
+                          key: ValueKey('story-episode-sub-$index'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 10,
+                            height: 1.3,
+                            color: textColor.withValues(alpha: 0.65),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
               ),
@@ -998,21 +1057,41 @@ class _StoryEpisodeDrawerState extends State<StoryEpisodeDrawer> {
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   // 4 列方格：宽 =（抽屉宽 − 左右 24 − 列距 3×8）/ 4。
-                  _tile = (constraints.maxWidth - 24 - 24) / 4;
+                  // 大字号下限（同面板口径）：两行文案高 = 首行 14×1.5
+                  // （实测行高约 1.43×字号，取 1.5 留余量）+ 次行 10×1.3，
+                  // 按字号缩放；默认字号下方块不变，大字号时格子加高防溢出。
+                  // `_tile` 同时是定位步长（高 + 列距）。
+                  final tileWidth = (constraints.maxWidth - 24 - 24) / 4;
+                  final textScaler = MediaQuery.textScalerOf(context);
+                  _tile = math.max(
+                    tileWidth,
+                    textScaler.scale(14) * 1.5 + textScaler.scale(13),
+                  );
                   return GridView.builder(
                     controller: _scroll,
                     padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
-                    gridDelegate:
-                        const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 4,
-                          mainAxisSpacing: 8,
-                          crossAxisSpacing: 8,
-                          childAspectRatio: 1,
-                        ),
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 4,
+                      mainAxisSpacing: 8,
+                      crossAxisSpacing: 8,
+                      childAspectRatio: tileWidth / _tile,
+                    ),
                     itemCount: widget.episodes.length,
                     itemBuilder: (context, index) {
                       final active = index == playingIndex;
                       final watched = !active && widget.watched.contains(index);
+                      final episode = widget.episodes[index];
+                      final subline = episodeTileSubline(
+                        index: index,
+                        title: episode.title,
+                        watched: widget.watched.contains(index),
+                        newlyUpdate: episode.newlyUpdate,
+                      );
+                      final textColor = active
+                          ? _currentText
+                          : watched
+                          ? const Color(0x66FFFFFF)
+                          : Colors.white;
                       return Semantics(
                         key: ValueKey('story-episode-$index'),
                         label: '第 ${index + 1} 集',
@@ -1036,18 +1115,47 @@ class _StoryEpisodeDrawerState extends State<StoryEpisodeDrawer> {
                             child: Stack(
                               children: [
                                 Center(
-                                  child: Text(
-                                    '${index + 1}',
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: active
-                                          ? FontWeight.bold
-                                          : FontWeight.normal,
-                                      color: active
-                                          ? _currentText
-                                          : watched
-                                          ? const Color(0x66FFFFFF)
-                                          : Colors.white,
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 4,
+                                    ),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          episodeTileLabel(
+                                            index: index,
+                                            trailer: episode.trailer,
+                                            highlight: episode.highlight,
+                                            title: episode.title,
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 14,
+                                            fontWeight: active
+                                                ? FontWeight.bold
+                                                : FontWeight.normal,
+                                            color: textColor,
+                                          ),
+                                        ),
+                                        if (subline != null)
+                                          Text(
+                                            subline,
+                                            key: ValueKey(
+                                              'story-episode-sub-$index',
+                                            ),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 10,
+                                              height: 1.3,
+                                              color: textColor.withValues(
+                                                alpha: 0.65,
+                                              ),
+                                            ),
+                                          ),
+                                      ],
                                     ),
                                   ),
                                 ),

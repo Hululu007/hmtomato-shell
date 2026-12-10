@@ -15,10 +15,12 @@ import 'actress_avatar.dart';
 import 'actress_database.dart';
 import 'actress_db_manage_page.dart';
 import 'actress_film_library.dart';
+import 'actress_grid_cover.dart';
 import 'actress_list_page.dart';
 import 'actress_local_db_page.dart';
 import 'actress_magnet_enrich.dart';
 import 'actress_magnet_import.dart';
+import 'magnet_import_dialog.dart';
 import 'actress_mjv_mapping.dart';
 import 'actress_models.dart';
 import 'actress_nvku_cache.dart';
@@ -869,33 +871,11 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   }
 
   /// 磁力入库弹层：粘贴磁力（可多条）→自动提番号补全→
-  /// 落增量覆盖层，导入库本体不动。
+  /// 落增量覆盖层，导入库本体不动。弹层打开时已预填后台从
+  /// TG 机器人拉到的磁力（见 magnet_import_dialog.dart），
+  /// 也可点「从 TG 机器人拉取」再手动拉一次。
   Future<void> _openMagnetImport() async {
-    final controller = TextEditingController();
-    final text = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('磁力入库'),
-        content: TextField(
-          key: const ValueKey('nvku-magnet-import-input'),
-          controller: controller,
-          maxLines: 6,
-          decoration: const InputDecoration(
-            hintText: '粘贴磁力链接，可多条\n自动提番号补封面标题女优，增量入库',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(controller.text),
-            child: const Text('入库'),
-          ),
-        ],
-      ),
-    );
+    final text = await showMagnetImportDialog(context: context);
     if (text == null || text.trim().isEmpty || !mounted) return;
     final outcome = await MagnetImportStore.instance.importText(text);
     if (!mounted) return;
@@ -1009,6 +989,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
             // 类滑到底不被假标志挡住）。
             _loadingMore = false;
           });
+          _enqueueGridCovers(cached.rows);
           return;
         }
       }
@@ -1028,6 +1009,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
         _hasMore = _mergedHasMore(rows.length >= _pageSize);
         _loading = false;
       });
+      _enqueueGridCovers(rows);
       await _appendMounted(generation);
       if (!mounted || generation != _generation) return;
       await _appendMagnetImports(generation);
@@ -1054,6 +1036,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
           _hasMore = _mergedHasMore(!_primaryDone);
           _loadingMore = false;
         });
+        _enqueueGridCovers(rows);
         // 主流刚翻完：同一步把尾段第一批接上，免得用户
         // 多滑一次才看见合并段。
         await _appendTail(generation);
@@ -2075,6 +2058,35 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       gridDelegate: avWorkGridDelegate,
       itemBuilder: (context, index) => _workCard(works[index]),
     );
+  }
+
+  /// 网格封面补全触发（2026-12-10 演员库网格封面批）：首屏
+  /// 与主流水翻页后，对刚载入的本地页挑封面空的行、按番号
+  /// 喂既有 [MagnetEnrichService] 队列（并发 2、本地→JavDB、
+  /// 命中/失败都落盘、每码终身只查一次）。这是对 2026-11-29
+  /// 21:05「列表层永不触发获取」口径的一次窄口例外：每页
+  /// 上限 30 码，只在分类加载时触发一次，滚动不触发；补全
+  /// 到即经 `_onMagnetEnrich` 重建出图。尾段 MissAV 在线行
+  /// （自带蜘蛛封面）与挂载行不参与——只收 who's 本地行。
+  void _enqueueGridCovers(List<Drama> rows) {
+    final codes = coverlessGridCodes([
+      for (final drama in rows)
+        if (isWhosLocalDrama(drama))
+          (
+            cover: drama.cover,
+            code:
+                actressCodeOfDrama(drama) ??
+                magnetCardDisplayCode(
+                  rawCode: drama.tags.isNotEmpty ? drama.tags.first : '',
+                  title: drama.title,
+                  id: whosLocalWorkIdOf(drama),
+                ),
+            title: drama.title,
+          ),
+    ]);
+    for (final code in codes) {
+      MagnetEnrichService.instance.enqueueCode(code);
+    }
   }
 
   /// 磁力补全有新结果：整页轻重建一次，出卡时从缓存带上
