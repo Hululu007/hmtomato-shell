@@ -177,12 +177,21 @@ Set<String> builtinVideoZoneIds(List<SourceEntry> customEntries) => {
 /// **导入区与插件区的站不受境界控制**（用户 2026-11-29 19:49 令）：
 /// 第四路用户导入站、用户自导站点库行、插件站任何境界全数保留——
 /// 哪怕其 id 归一化后撞上分档表也不许拦。
+/// **18 开关只管成人站显隐，不管影视区本身**（用户 2026-12-10 令：
+/// 摘站点不摘影视区）：关时只滤掉成人站（名带 🔞 或在成人登记表里），
+/// 非成人站照常列出；开时整表照常。旧口径「关时整表为空」等于把
+/// 影视区整个摘掉，已废止。
 List<({String id, String name})> visibleVideoZoneSites(
   List<SourceEntry> customEntries,
 ) {
-  // 18 开关关：没有任何站点（影视区整区隐藏）。
-  if (!MidnightGate.activated.value) return const [];
-  return unifiedVideoZoneSites(customEntries);
+  final sites = unifiedVideoZoneSites(customEntries);
+  if (MidnightGate.activated.value) return sites;
+  return [
+    for (final site in sites)
+      if (!MidnightGate.isAdultName(site.name) &&
+          !isAdultVideoSiteId(site.id))
+        site,
+  ];
 }
 
 /// 影视/午夜区切换弹窗用的带区·分组条目（纯函数，可单测）：
