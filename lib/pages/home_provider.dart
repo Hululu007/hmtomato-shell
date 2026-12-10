@@ -445,6 +445,7 @@ class HomeNotifier extends Notifier<HomeState> {
   final CategorySearchLoader _mangaSearchLoader;
   final CategorySearchLoader _manjuSearchLoader;
   final Future<List<MediaItem>> Function()? _adultRecommendationsLoader;
+  final Future<List<MediaItem>> Function()? _mangaFallbackLoader;
 
   /// 拉一页首页流，带上顶栏选中下标——上游按 `tab_index` 决定回哪个分类
   /// 的区块。测试注入的加载器在构造期已适配成同一形状（多余参数被忽略）。
@@ -534,6 +535,9 @@ class HomeNotifier extends Notifier<HomeState> {
     // 参数名刻意与私有字段名不同（公开名供测试传参），故不用
     // initializing formal，prefer_initializing_formals 提示忽略。
     Future<List<MediaItem>> Function()? adultRecommendationsLoader,
+    // 漫画 tab 兜底的测试注入点：缺省走真实的 _comicSourceFallback
+    //（站源直取，不走核心搜索）。命名同上，不用 initializing formal。
+    Future<List<MediaItem>> Function()? mangaFallbackLoader,
     this.initialTabIndex = 0,
     this.usesLocalTabs = false,
     this.panTabEnabled = false,
@@ -543,6 +547,7 @@ class HomeNotifier extends Notifier<HomeState> {
   }) : _feedCache = feedCache ?? HomeFeedCache.instance,
        _shuffleSeedSource = shuffleSeedSource, // ignore: prefer_initializing_formals
        _adultRecommendationsLoader = adultRecommendationsLoader, // ignore: prefer_initializing_formals
+       _mangaFallbackLoader = mangaFallbackLoader, // ignore: prefer_initializing_formals
        // 注入的 loader 只认 `tabType`；生产路径要额外带上顶栏下标，所以
        // 缺省时直接用带下标的那个（见 [HomepageLoaderWithIndex]）；注入的
        // 测试加载器只认 `tabType`，这里补一层适配，多余的下标参数丢弃。
@@ -1049,10 +1054,47 @@ class HomeNotifier extends Notifier<HomeState> {
     String kind,
     Object? loaderFailure,
   ) async {
-    final search = await _searchByType(searchName);
+    List<SearchTab> search;
+    try {
+      search = await _searchByType(searchName);
+    } catch (error) {
+      // 漫画 tab 没有首页流，搜索是唯一数据路：抛错即整页死掉，
+      // 先试站源兜底，兜底有内容就画内容，没内容再把原错透传。
+      if (searchName == '漫画') {
+        final fallback = await _mangaFallbackItems();
+        if (fallback.isNotEmpty) {
+          return _FetchedFeed(
+            items: _forceKind(fallback, kind),
+            nextOffset: null,
+            sessionId: null,
+            searchPage: 0,
+            recommendExhausted: true,
+            hasMore: false,
+          );
+        }
+      }
+      rethrow;
+    }
     final items = _searchItems(search, searchName, kind);
-    if (items.isEmpty && loaderFailure != null) {
-      throw loaderFailure;
+    if (items.isEmpty) {
+      // 搜索回空也一样：漫画 tab 用站源兜底顶上去，兜底也空才
+      // 按原口径（有流失败原因时透传，否则给空页）。
+      if (searchName == '漫画') {
+        final fallback = await _mangaFallbackItems();
+        if (fallback.isNotEmpty) {
+          return _FetchedFeed(
+            items: _forceKind(fallback, kind),
+            nextOffset: null,
+            sessionId: null,
+            searchPage: 0,
+            recommendExhausted: true,
+            hasMore: false,
+          );
+        }
+      }
+      if (loaderFailure != null) {
+        throw loaderFailure;
+      }
     }
     final progress = _searchProgress(search, searchName, items, offset: 0);
     return _FetchedFeed(
@@ -1115,6 +1157,89 @@ class HomeNotifier extends Notifier<HomeState> {
         for (final items in both[1]) ...items,
       ].take(6);
       return [...novelItems, ...comicItems];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// 漫画 tab 的站源兜底（2026-12-10 空壳 12.81 真机报障：漫画页
+  /// 「网络异常」打不开）。
+  ///
+  /// 漫画是顶栏里唯一没有 `tab_type` 的分类：没有首页流，唯一数据路
+  /// 是核心搜索（`/api/v1/search?query=漫画&tab_type=8`），核心一旦
+  /// 不可达（本机回环被拒时 Dart 侧即 `SocketException`，界面文案
+  /// 「网络连接异常」），整个 tab 就死在错误页上；与此同时，同一页
+  /// 上方的成人漫画轨道（站源直取，不走核心搜索）却能正常画出来。
+  /// 所以搜索抛错或回空时，用轨道同款站源（核心漫画站 + 登记的成人
+  /// 漫画源）取首分类第一页顶上去；兜底也空时才把原错原样透传，
+  /// 不谎报有内容。门禁口径与轨道一致：午夜门禁未开时不取成人源。
+  Future<List<MediaItem>> _mangaFallbackItems() async {
+    final loader = _mangaFallbackLoader;
+    if (loader != null) return loader();
+    return _comicSourceFallback();
+  }
+
+  Future<List<MediaItem>> _comicSourceFallback() async {
+    try {
+      await SourceRegistry.instance.load();
+      await MidnightGate.ensureLoaded();
+      if (!MidnightGate.activated.value) return const [];
+      Future<List<MediaItem>> fetchCore(String siteId) async {
+        try {
+          final client = readingSiteContentClient(siteId);
+          if (client == null) return const [];
+          final categories = await client.categories();
+          for (final category in categories) {
+            if (category.id == 'author') continue;
+            final page = await client.catalog(category.id, 1);
+            if (page.items.isEmpty) continue;
+            return [
+              for (final item in page.items.take(10))
+                coreAdultRecommendItem(item, siteId, ContentType.comic),
+            ];
+          }
+          return const [];
+        } catch (_) {
+          return const [];
+        }
+      }
+
+      Future<List<MediaItem>> fetchRegistered(SourceEntry entry) async {
+        try {
+          final client = await SourceRegistry.instance.clientFor(entry.id);
+          if (client == null) return const [];
+          final categories = await client.categories();
+          for (final category in categories) {
+            if (category.id == 'author') continue;
+            final page = await client.catalog(category.id, 1);
+            if (page.items.isEmpty) continue;
+            return [
+              for (final item in page.items.take(10))
+                adultRecommendItem(item, entry),
+            ];
+          }
+          return const [];
+        } catch (_) {
+          return const [];
+        }
+      }
+
+      final coreSiteIds = [
+        for (final id in coreAdultReadingSiteIds)
+          if (coreReadingKinds[id] == 'comic') id,
+      ];
+      final registered = adultRecommendSources(
+        SourceRegistry.instance.custom,
+        types: {ContentType.comic},
+      );
+      final items = await Future.wait([
+        ...coreSiteIds.map(fetchCore),
+        ...registered.map(fetchRegistered),
+      ]).timeout(
+        const Duration(seconds: 10),
+        onTimeout: () => const <List<MediaItem>>[],
+      );
+      return [for (final list in items) ...list].take(30).toList();
     } catch (_) {
       return const [];
     }
