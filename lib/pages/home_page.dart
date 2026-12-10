@@ -1990,8 +1990,8 @@ class _HomePageState extends ConsumerState<HomePage> {
             child: HomeFeedEmpty(
               title: '暂无影视站源',
               message:
-                  '核心影视站见影视区；要加站去站源管理添加 MacCMS 站点，'
-                  '或导入 Python / Jar / JS 蜘蛛。',
+                  '空壳版不带内置站点，去「我的」页插件市场安装「影视站点合集」，'
+                  '装完回来点重新加载。',
               actionLabel: '重新加载',
               onRefresh: () => _loadFilmSite(),
             ),
