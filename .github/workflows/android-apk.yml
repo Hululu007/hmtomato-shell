@@ -65,18 +65,17 @@ env:
   # this, so a package signed with the wrong key -- or not signed at all --
   # fails here instead of being published. The matching keystore is stored
   # as a repository secret.
-  # SHELL-ONLY: this repo is signed with the Fanren release key
-  # (fanren-yingshi-sign-20261130.p12, CN=Fanren Yingshi), which is what was
-  # uploaded as this repo's RELEASE_KEYSTORE_BASE64 secret -- NOT the
-  # builtin edition's hmtomato key (0e8a2779…415b). The workflow was copied
-  # verbatim from hmtomato, so the old pin made every shell tag build fail
-  # at this check ("Expected 0e8a2779… but the secret holds b649aa08…").
-  # Consequence, by design: shell and builtin share the package name
-  # com.hongmeng.shijie but different signers, so the two editions cannot
-  # overlay-install each other -- switch editions only after uninstalling.
-  # To unify signers later, the hmtomato private keystore (only in the
-  # hmtomato repo's secrets) must be uploaded here and this pin restored.
-  RELEASE_SIGNER_SHA256: 'b649aa086946a4ba56b969d04d7017039081f6a119d656d7bd54ed2ce2b74219'
+  # 2026-12-10: renamed to 万源同观 (com.wanyuan.tongguan) with a new release
+  # key (8da4a353…4e72f2). The old value (0e8a2779…415b, the 鸿蒙视界 key
+  # every published build since 2026.12.16 used) is retired: the secret
+  # RELEASE_KEYSTORE_BASE64 must hold the new keystore, or this step aborts
+  # with "The signing secret does not contain the expected release certificate".
+  # SHELL-ONLY: from 12.81 this repo is signed with the same wanyuan-release
+  # key as the builtin edition (unified signer; the 12.80 shell Fanren key
+  # b649aa08… is retired here). Shell 12.80 cannot be cover-upgraded to
+  # 12.81 -- uninstall first. Shell and builtin 12.81 share signer and can
+  # cover-install each other.
+  RELEASE_SIGNER_SHA256: '8da4a353c3c42fd3efd800d1ae2cd1140d12cb6e47226d5ab7d6f1e5804e72f2'
   FQAPP_USE_MAVEN_MIRRORS: 'false'
   # workers.max / CMAKE_BUILD_PARALLEL_LEVEL stay at 2. Raising them to 4 was
   # measured and made things WORSE on the 4-vCPU / 16 GB runner: the release APK
@@ -647,7 +646,7 @@ jobs:
             notes_file="$RUNNER_TEMP/release-notes.md"
             if [ -f ./RELEASE_NOTES.md ]; then cp ./RELEASE_NOTES.md "$notes_file"; else printf 'App commit: %s. 与前轮同一签名，可覆盖安装。\n' "$GITHUB_SHA" > "$notes_file"; fi
             gh release create "$GITHUB_REF_NAME" \
-              --title "鸿蒙视界 ${GITHUB_REF_NAME}" \
+              --title "万源同观 ${GITHUB_REF_NAME}" \
               --notes-file "$notes_file" \
               "$release_dir/$apk_name" "$release_dir/$apk_name.sha256" \
               "$release_dir/build-info.txt"
