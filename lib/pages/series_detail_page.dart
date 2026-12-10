@@ -43,7 +43,6 @@ import '../services/backend_transport.dart';
 import '../services/bilibili_preview.dart';
 import '../services/detail_wallpaper_scope.dart';
 import '../services/poster_video_source_preferences.dart';
-import '../services/cultivation.dart';
 import '../services/drama_site_content.dart' show DramaSiteItem;
 import '../services/detail_stills_resolver.dart';
 import '../services/film_detail_fill.dart';
@@ -1139,8 +1138,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     }
     final target = index.clamp(0, _episodes.length - 1);
     if (_episodes[target].disabled) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('该剧集暂不可播放')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('该剧集暂不可播放')));
       return;
     }
     setState(() => _currentIndex = target);
@@ -1209,13 +1209,14 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     if (fullscreenSelection != null) {
       final target = _currentIndex;
       unawaited(
-        Future<void>.sync(() => fullscreenSelection(target, _episodes, _detail))
-            .then((_) async {
-              // 整页全屏退出回详情：内嵌播放器交接时已销毁，按整页
-              // 落盘的历史进度原地恢复续播（与下方 _play 回程同口径）。
-              if (!mounted) return;
-              await _inlinePlayerKey.currentState?.playEpisode(target);
-            }),
+        Future<void>.sync(
+          () => fullscreenSelection(target, _episodes, _detail),
+        ).then((_) async {
+          // 整页全屏退出回详情：内嵌播放器交接时已销毁，按整页
+          // 落盘的历史进度原地恢复续播（与下方 _play 回程同口径）。
+          if (!mounted) return;
+          await _inlinePlayerKey.currentState?.playEpisode(target);
+        }),
       );
       return;
     }
@@ -1235,8 +1236,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     if (_episodes.isEmpty) return;
     final target = index.clamp(0, _episodes.length - 1);
     if (_episodes[target].disabled) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('该剧集暂不可播放')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('该剧集暂不可播放')));
       return;
     }
     if (widget.onPlaySelection != null) {
@@ -1259,7 +1261,6 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
           startIndex: target,
           shortSeries: true,
           // 全集播放页是短剧，记 drama（看完一集 +300、时长记短剧）。
-          cultivationCategory: CultivationCategory.drama,
           initialSeriesDetail: _detail,
           historyStore: widget.historyStore,
           // 内嵌全屏交接：进页即全屏、退出全屏直接退页；普通选集
@@ -1344,8 +1345,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     // 做法），墨水屏不强制、保持黑白；剧照背景那套不动。
     final darkPage = !palette.eink;
     return Theme(
-      data: Theme.of(context)
-          .copyWith(brightness: darkPage ? Brightness.dark : Brightness.light),
+      data: Theme.of(
+        context,
+      ).copyWith(brightness: darkPage ? Brightness.dark : Brightness.light),
       child: Scaffold(
         key: const ValueKey('series-detail-page'),
         backgroundColor: Colors.transparent,
@@ -2320,8 +2322,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
                 onTap: () async {
                   await Clipboard.setData(ClipboardData(text: magnets[i]));
                   if (!mounted) return;
-                  ScaffoldMessenger.of(context)
-                      .showSnackBar(const SnackBar(content: Text('磁力链接已复制')));
+                  ScaffoldMessenger.of(
+                    context,
+                  ).showSnackBar(const SnackBar(content: Text('磁力链接已复制')));
                 },
                 child: Padding(
                   padding: const EdgeInsets.symmetric(vertical: 8),
@@ -2809,16 +2812,18 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
       await Share.share(_toolsShareText());
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('分享失败，请重试')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('分享失败，请重试')));
     }
   }
 
   Future<void> _copyDetailLink() async {
     await Clipboard.setData(ClipboardData(text: _toolsCopyText()));
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('已复制')));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('已复制')));
   }
 
   /// 刷新详情：详情重载完才报「已刷新」；重载内部已吞错，不抛。
@@ -2826,8 +2831,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     await _loadDetail();
     if (_isFilmSite) await _loadFilmDetail();
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('已刷新')));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('已刷新')));
   }
 
   /// 影视区本片剧照：取详情页自带剧照（`FilmSiteDetail.stills`），横排
@@ -3113,8 +3119,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     if (_shelfBusy) return;
     final shelf = ShelfStore.instance;
     if (!shelf.isReady) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('本地收藏暂不可用，请稍后重试')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('本地收藏暂不可用，请稍后重试')));
       return;
     }
     setState(() => _shelfBusy = true);
@@ -3136,12 +3143,14 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
         ),
       );
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(added ? '已收藏到本机书架' : '已取消收藏')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(added ? '已收藏到本机书架' : '已取消收藏')));
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('收藏失败，请重试')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('收藏失败，请重试')));
     } finally {
       if (mounted) setState(() => _shelfBusy = false);
     }

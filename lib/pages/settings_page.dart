@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../cloud_drive/cloud_drive_screen.dart';
 import '../services/app_skin.dart';
 import '../services/app_theme.dart';
 import '../services/audio_preferences.dart';
@@ -37,7 +38,6 @@ import 'app_update_page.dart';
 import 'bytevc2_verify_page.dart';
 import 'cached_books_page.dart';
 import 'cached_dramas_page.dart';
-import 'cultivation_titles_page.dart';
 import 'hongguo_device_page.dart';
 import 'hongguo_login_page.dart';
 import 'hongguo_route_status_page.dart';
@@ -232,22 +232,6 @@ class SettingsPage extends StatelessWidget {
         ],
       ),
       SettingsCategory(
-        icon: LucideIcons.sparkles,
-        title: '修仙',
-        subtitle: '修为与境界',
-        items: [
-          SettingsItem(
-            icon: LucideIcons.trophy,
-            title: '称号排行',
-            subtitle: '按修为排的 14 档称号，前三是特效称号',
-            onTap: (context, _) => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const CultivationTitlesPage()),
-            ),
-          ),
-        ],
-      ),
-      SettingsCategory(
         icon: LucideIcons.user,
         title: '账号',
         subtitle: '红果账号登录、云端收藏与续播',
@@ -359,6 +343,18 @@ class SettingsPage extends StatelessWidget {
             onTap: (context, setState) => Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const LibraryBackupPage()),
+            ),
+          ),
+          // 2026-12-10 服务中心清理：服务中心页与底栏「服务」页签全部
+          // 去掉，8 张卡里只有云服务有用，移到设置「数据」类，点进去
+          // 就是原来的云服务页（WebDAV / 115 等云盘）；其余 7 张不要。
+          SettingsItem(
+            icon: LucideIcons.cloud,
+            title: '云服务',
+            subtitle: 'WebDAV / 115 等云盘',
+            onTap: (context, setState) => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const CloudDriveScreen()),
             ),
           ),
           SettingsItem(
@@ -562,14 +558,16 @@ class SettingsPage extends StatelessWidget {
         }
         final entries = await registry.addLegadoImport(effective);
         if (!context.mounted) return;
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('已导入 ${entries.length} 个书源')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('已导入 ${entries.length} 个书源')));
         return;
       }
       switch (classifyBookSourceInput(effective)) {
         case BookSourceImportKind.invalid:
-          ScaffoldMessenger.of(context)
-              .showSnackBar(const SnackBar(content: Text('输入内容不是有效的书源')));
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('输入内容不是有效的书源')));
         case BookSourceImportKind.remote:
           final entries = await registry.addLegadoRemote(effective.trim());
           if (!context.mounted) return;
@@ -585,8 +583,9 @@ class SettingsPage extends StatelessWidget {
       }
     } catch (e) {
       if (!context.mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('导入失败：$e')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('导入失败：$e')));
     }
   }
 
@@ -690,8 +689,9 @@ class SettingsPage extends StatelessWidget {
       }
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('主题风格已切换，但未能保存')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('主题风格已切换，但未能保存')));
       }
     }
   }
@@ -801,8 +801,9 @@ class SettingsPage extends StatelessWidget {
       }
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('外观已更新，但未能保存')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('外观已更新，但未能保存')));
       }
     }
   }
@@ -959,9 +960,7 @@ class SettingsPage extends StatelessWidget {
       ),
     ),
     onTap: (context, setState) => unawaited(
-      PagePurifyPreferences.setEnabled(
-        !PagePurifyPreferences.enabled.value,
-      ),
+      PagePurifyPreferences.setEnabled(!PagePurifyPreferences.enabled.value),
     ),
   );
 
@@ -1011,8 +1010,9 @@ class SettingsPage extends StatelessWidget {
       }
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('OLED 纯黑已更新，但未能保存')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('OLED 纯黑已更新，但未能保存')));
       }
     }
   }
@@ -1075,8 +1075,9 @@ class SettingsPage extends StatelessWidget {
       }
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('背景动效已更新，但未能保存')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('背景动效已更新，但未能保存')));
       }
     }
   }
@@ -1145,8 +1146,9 @@ class SettingsPage extends StatelessWidget {
         file = await ImagePicker().pickImage(source: ImageSource.gallery);
       } catch (e) {
         if (context.mounted) {
-          ScaffoldMessenger.of(context)
-              .showSnackBar(SnackBar(content: Text('选图失败：$e')));
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text('选图失败：$e')));
         }
         return;
       }
@@ -1162,8 +1164,9 @@ class SettingsPage extends StatelessWidget {
         imagePath = dest.path;
       } catch (_) {
         if (context.mounted) {
-          ScaffoldMessenger.of(context)
-              .showSnackBar(const SnackBar(content: Text('图片保存失败，背景未改')));
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('图片保存失败，背景未改')));
         }
         return;
       }
@@ -1184,8 +1187,9 @@ class SettingsPage extends StatelessWidget {
       }
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('背景已更新，但未能保存')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('背景已更新，但未能保存')));
       }
     }
   }
@@ -1396,16 +1400,9 @@ class SettingsPage extends StatelessWidget {
       builder: (context, value, _) => Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            value,
-            style: TextStyle(fontSize: 13, color: moyiMutedOnDark),
-          ),
+          Text(value, style: TextStyle(fontSize: 13, color: moyiMutedOnDark)),
           const SizedBox(width: 4),
-          Icon(
-            LucideIcons.chevron_right,
-            size: 18,
-            color: moyiMutedOnDark,
-          ),
+          Icon(LucideIcons.chevron_right, size: 18, color: moyiMutedOnDark),
         ],
       ),
     ),
@@ -1483,13 +1480,15 @@ class SettingsPage extends StatelessWidget {
     try {
       await action();
       if (context.mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('已清空')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('已清空')));
       }
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('清空失败，请重试')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('清空失败，请重试')));
       }
     }
   }

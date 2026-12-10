@@ -3,8 +3,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../services/bottom_nav_prefs.dart';
 
-/// 一个底栏页签的展示定义（图标 + 标签）。演员库的锁/人形图标由
-/// 外部按门禁状态选好后传入，本控件不读任何业务服务。
+/// 一个底栏页签的展示定义（图标 + 标签）。本控件不读任何业务服务。
 @immutable
 class BottomNavTabDef {
   const BottomNavTabDef({
@@ -22,19 +21,13 @@ class BottomNavTabDef {
   final Widget Function(Widget fallback)? iconBuilder;
 }
 
-/// 页签 id → 展示定义。演员库未解锁时是锁图标（页签常驻显示，
-/// 门禁只管图标与页面内容，不管页签显隐）。
+/// 页签 id → 展示定义（门禁已删，空壳版去游戏，2026-12-10：
+/// 演员库常开，图标恒为 users）。
 BottomNavTabDef bottomNavTabDef(
   String id, {
-  required bool actressUnlocked,
   Widget Function(Widget fallback)? actressIconBuilder,
 }) {
   return switch (id) {
-    'game' => const BottomNavTabDef(
-      id: 'game',
-      icon: LucideIcons.gamepad,
-      label: '游戏',
-    ),
     'home' => const BottomNavTabDef(
       id: 'home',
       icon: LucideIcons.house,
@@ -47,9 +40,9 @@ BottomNavTabDef bottomNavTabDef(
     ),
     'actress' => BottomNavTabDef(
       id: 'actress',
-      icon: actressUnlocked ? LucideIcons.users : LucideIcons.lock,
+      icon: LucideIcons.users,
       label: '演员库',
-      iconBuilder: actressUnlocked ? actressIconBuilder : null,
+      iconBuilder: actressIconBuilder,
     ),
     'live' => const BottomNavTabDef(
       id: 'live',
@@ -60,11 +53,6 @@ BottomNavTabDef bottomNavTabDef(
       id: 'library',
       icon: LucideIcons.library_big,
       label: '书架',
-    ),
-    'service' => const BottomNavTabDef(
-      id: 'service',
-      icon: LucideIcons.layout_grid,
-      label: '服务',
     ),
     'mine' => const BottomNavTabDef(
       id: 'mine',
@@ -78,15 +66,10 @@ BottomNavTabDef bottomNavTabDef(
 /// 全部页签的展示定义（按给定 id 序列）。
 List<BottomNavTabDef> bottomNavTabDefs(
   Iterable<String> ids, {
-  required bool actressUnlocked,
   Widget Function(Widget fallback)? actressIconBuilder,
 }) => <BottomNavTabDef>[
   for (final id in ids)
-    bottomNavTabDef(
-      id,
-      actressUnlocked: actressUnlocked,
-      actressIconBuilder: actressIconBuilder,
-    ),
+    bottomNavTabDef(id, actressIconBuilder: actressIconBuilder),
 ];
 
 /// 可编辑底栏内容：替代原 NavigationBar 本体，外观对齐原
@@ -245,10 +228,15 @@ class _TabContent extends StatelessWidget {
                   color: selected ? indicatorColor : Colors.transparent,
                   borderRadius: BorderRadius.circular(16),
                 ),
-                child: def.iconBuilder?.call(
-                  Icon(def.icon, size: showLabel ? 22 : 24, color: iconColor),
-                ) ??
-                Icon(def.icon, size: showLabel ? 22 : 24, color: iconColor),
+                child:
+                    def.iconBuilder?.call(
+                      Icon(
+                        def.icon,
+                        size: showLabel ? 22 : 24,
+                        color: iconColor,
+                      ),
+                    ) ??
+                    Icon(def.icon, size: showLabel ? 22 : 24, color: iconColor),
               ),
               if (showLabel) ...[
                 const SizedBox(height: 2),
@@ -279,11 +267,7 @@ class _TabContent extends StatelessWidget {
                   color: Colors.red,
                   shape: BoxShape.circle,
                 ),
-                child: const Icon(
-                  Icons.remove,
-                  size: 14,
-                  color: Colors.white,
-                ),
+                child: const Icon(Icons.remove, size: 14, color: Colors.white),
               ),
             ),
           ),
