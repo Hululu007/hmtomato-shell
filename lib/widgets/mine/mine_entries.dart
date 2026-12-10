@@ -1,7 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../../actress/actress_adapter_repository.dart';
+import '../../actress/actress_adapter_store.dart';
+import '../../actress/actress_db_empty_state.dart';
 import '../../actress/actress_db_manage_page.dart';
+import '../../actress/actress_db_presence.dart';
+import '../../actress/actress_nvku_page.dart';
 import '../../pages/cached_books_page.dart';
 import '../../pages/fav_dashboard_page.dart';
 import '../../pages/cached_dramas_page.dart';
@@ -18,7 +23,10 @@ import '../series_detail/moyi_detail_theme.dart';
 /// 今日阅读原位置（mine_plugin_section.dart，原地折叠展开），
 /// 选站弹窗插件区只留显示。应用设置在标题栏齿轮。
 class MineEntries extends StatelessWidget {
-  const MineEntries({super.key});
+  const MineEntries({super.key, this.onOpenActressTab});
+
+  /// 已导入数据库时，“演员库”入口点它切到底栏演员库页签。
+  final VoidCallback? onOpenActressTab;
 
   @override
   Widget build(BuildContext context) {
@@ -52,9 +60,53 @@ class MineEntries extends StatelessWidget {
             label: '数据库导入',
             onTap: () => _push(context, const ActressDbManagePage()),
           ),
+          _ActressEntryRow(onOpenActressTab: onOpenActressTab),
           const _FollowEntryRow(),
         ],
       ),
+    );
+  }
+}
+
+/// 演员库入口（2026-12-10 导入数据库显示演员库批）：
+/// 没导入数据库时行尾“未导入数据库”，点进去是空态＋导入引导
+/// （不摆假数据）；导入后行尾“已导入”，点进切到底栏演员库页签
+/// （没接切签回调时直接推演员库页兜底）。删库后行尾回到未导入。
+class _ActressEntryRow extends StatelessWidget {
+  const _ActressEntryRow({this.onOpenActressTab});
+
+  final VoidCallback? onOpenActressTab;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: ActressDbPresence.instance.hasLibrary,
+      builder: (context, hasLibrary, _) {
+        return MineEntryRow(
+          key: const ValueKey('mine-actress-entry'),
+          icon: LucideIcons.users,
+          label: '演员库',
+          trailing: hasLibrary ? '已导入' : '未导入数据库',
+          onTap: () {
+            if (!hasLibrary) {
+              _push(context, const ActressDbEmptyStatePage());
+              return;
+            }
+            final openTab = onOpenActressTab;
+            if (openTab != null) {
+              openTab();
+              return;
+            }
+            _push(
+              context,
+              ActressNvkuPage(
+                repository: XiuxianAppRepository.shared,
+                store: LocalStore.instance,
+              ),
+            );
+          },
+        );
+      },
     );
   }
 }

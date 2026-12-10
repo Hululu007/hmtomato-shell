@@ -1,4 +1,3 @@
-import 'services/shell_only.dart';
 import 'auth/auth_block_page.dart';
 import 'auth/auth_gate.dart';
 import 'services/audio_downloader.dart';
@@ -36,6 +35,8 @@ import 'pages/drama_page.dart';
 import 'pages/library_page.dart';
 import 'pages/live_page.dart';
 import 'pages/mine_page.dart';
+import 'actress/actress_db_empty_state.dart';
+import 'actress/actress_db_presence.dart';
 import 'actress/actress_nvku_page.dart';
 import 'cloud_drive/tg_bot_magnet.dart';
 import 'actress/actress_adapter_repository.dart';
@@ -257,7 +258,6 @@ Future<void> _initializeLocalData() async {
   // 内置核心模式（默认空壳只番茄红果，市场装核心包全开）：
   // 必须在读站表前定模式，否则首帧会把摘除站露出来。
   await BuiltinCoreMode.load();
-  await ActressModuleGate.load();
   await BuiltinSiteModules.load();
 
   await Future.wait<void>([
@@ -839,17 +839,12 @@ class _RootShellState extends State<RootShell>
   /// 翻转进行中（防连点重复翻）。
   bool _flipping = false;
 
-  /// 底部导航「演员库」tab（门禁已删，空壳版去游戏，2026-12-10：
-  /// 演员库常开）。
+  /// 底部导航「演员库」tab（2026-12-10 导入数据库显示演员库批）：
+  /// 只认导入库——没导入时给空态＋导入引导，不摆假数据；导完即
+  /// 显示女优和作品。市场模块插件（ActressModuleGate）不再当
+  /// 内容门：用户令是“通过导入数据库显示演员库”，数据库包本身
+  /// 就是市场数据包。
   Widget _actressLibraryTab() {
-    if (!ActressModuleGate.available) {
-      return const Center(
-        child: Padding(
-          padding: EdgeInsets.all(32),
-          child: Text('演员库未安装\n到插件市场安装「演员库」插件后显示', textAlign: TextAlign.center),
-        ),
-      );
-    }
     if (!MidnightGate.activated.value) {
       return const Center(
         child: Padding(
@@ -857,6 +852,9 @@ class _RootShellState extends State<RootShell>
           child: Text('18 成人内容未开启\n到设置里打开后显示演员库', textAlign: TextAlign.center),
         ),
       );
+    }
+    if (!ActressDbPresence.instance.hasLibrary.value) {
+      return const ActressDbEmptyState();
     }
     // 入口口径（2026-11-30 整搬批定版）：演员库整模块以火蚁
     // 版搬入，入口改指火蚁版主页 ActressNvkuPage（首页作品
@@ -911,6 +909,8 @@ class _RootShellState extends State<RootShell>
     dramaLightPageNotifier.addListener(_onDramaChromeChanged);
     _bottomNavPrefs.addListener(_onBottomNavChanged);
     MidnightGate.activated.addListener(_onAdultToggleChanged);
+    ActressDbPresence.instance.attach();
+    ActressDbPresence.instance.hasLibrary.addListener(_onActressDbChanged);
     unawaited(_bottomNavPrefs.load());
     _startBackend();
   }
@@ -927,6 +927,16 @@ class _RootShellState extends State<RootShell>
   void _onAdultToggleChanged() {
     if (!mounted) return;
     if (!MidnightGate.activated.value && _index == 2) _index = 0;
+    setState(() {});
+  }
+
+  /// 导入库状态变了即时生效：导完底栏立刻出现演员库页签；删库后
+  /// 若正停在演员库页，回首页、页签随之消失。不用重启。
+  void _onActressDbChanged() {
+    if (!mounted) return;
+    if (!ActressDbPresence.instance.hasLibrary.value && _index == 2) {
+      _index = 0;
+    }
     setState(() {});
   }
 
@@ -1111,6 +1121,8 @@ class _RootShellState extends State<RootShell>
   void dispose() {
     dramaLightPageNotifier.removeListener(_onDramaChromeChanged);
     _bottomNavPrefs.removeListener(_onBottomNavChanged);
+    ActressDbPresence.instance.hasLibrary.removeListener(_onActressDbChanged);
+    ActressDbPresence.instance.detach();
     _homeScroll.dispose();
     _flipController.dispose();
     super.dispose();
@@ -1153,7 +1165,7 @@ class _RootShellState extends State<RootShell>
                   onBrowse: () => desktopTab.value = 0,
                   onFindDrama: () => desktopTab.value = 1,
                 ),
-                const MinePage(),
+                MinePage(onOpenActressTab: () => desktopTab.value = 2),
               ],
             ),
           );
@@ -1197,8 +1209,11 @@ class _RootShellState extends State<RootShell>
       final navBar = EditableBottomNavBar(
         showLabels: true,
         tabs: bottomNavTabDefs(
-          // 18 开关关：演员库底栏入口隐藏。
-          MidnightGate.activated.value
+          // 18 开关关，或未导入数据库：演员库底栏入口隐藏。
+          // 导入完成 revision 通知即刷新（_onActressDbChanged），
+          // 页签当场出现，不用重启；删库后同理消失。
+          (MidnightGate.activated.value &&
+                  ActressDbPresence.instance.hasLibrary.value)
               ? _bottomNavPrefs.visibleIds
               : _bottomNavPrefs.visibleIds.where((id) => id != 'actress'),
           actressIconBuilder: (fallback) =>
@@ -1388,7 +1403,7 @@ class _RootShellState extends State<RootShell>
                   onBrowse: () => setState(() => _index = 0),
                   onFindDrama: () => setState(() => _index = 1),
                 ),
-                const MinePage(),
+                MinePage(onOpenActressTab: () => _selectTab(2)),
               ],
             ),
           ),
