@@ -1,3 +1,10 @@
+## 万源同观 2026.12.82 修复更新（空壳版）
+
+- 海阔引擎 C 组 5 项全链缺口补齐：getRule/getUrl/UA 注入、hiker 子页本地请求、文件仓 readFile/writeFile/saveFile、全局 require＋config 绑定、rule:// 口令剥中文前缀
+- 海阔引擎补口两处：relyfile 垫片、青豆 #/TAB 点选路由
+- fypage 多步链式算式（补口依赖）：fypage@多步链按官方口径顺序执行，Dart 与 JS 两路同口径
+- pdfh 订正说明：第一小说不是引擎缺口，是规则自身 `split('文章')[1]` 在空 HTML 下越界，站 m.01xs.com 死，官方引擎跑同一条规则同样会炸；pdfh 空输入口径已钉死单测
+
 ## 万源同观 2026.12.81 修复更新（空壳版）
 
 - 改名万源同观：显示名、包名改为 com.wanyuan.tongguan，签名换新钥（与内置版 12.81 同签，可互覆盖安装）
