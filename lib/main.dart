@@ -32,6 +32,7 @@ import 'pages/home_page.dart';
 import 'pages/audio_page.dart';
 import 'pages/cached_books_page.dart';
 import 'pages/drama_page.dart';
+import 'pages/hiker_tab_page.dart';
 import 'pages/library_page.dart';
 import 'pages/live_page.dart';
 import 'pages/mine_page.dart';
@@ -885,6 +886,10 @@ class _RootShellState extends State<RootShell>
   /// 首页头部是普通 sliver（不是折叠 AppBar），把 offset 归零即等价，吸顶的
   /// 分类栏会自己重新吸住。
   void _selectTab(int index) {
+    // 切到海阔页签时推一把刷新：规则可能刚在别处入库。
+    if (_pageTabIds[index] == 'hiker') {
+      hikerTabRefreshRequests.value++;
+    }
     if (index != _index) {
       setState(() => _index = index);
       return;
@@ -926,7 +931,7 @@ class _RootShellState extends State<RootShell>
   /// 18 开关切换即时生效：关时若停在演员库页回首页，底栏入口随之显隐。
   void _onAdultToggleChanged() {
     if (!mounted) return;
-    if (!MidnightGate.activated.value && _index == 2) _index = 0;
+    if (!MidnightGate.activated.value && _index == 3) _index = 0;
     setState(() {});
   }
 
@@ -934,7 +939,7 @@ class _RootShellState extends State<RootShell>
   /// 若正停在演员库页，回首页、页签随之消失。不用重启。
   void _onActressDbChanged() {
     if (!mounted) return;
-    if (!ActressDbPresence.instance.hasLibrary.value && _index == 2) {
+    if (!ActressDbPresence.instance.hasLibrary.value && _index == 3) {
       _index = 0;
     }
     setState(() {});
@@ -1152,20 +1157,21 @@ class _RootShellState extends State<RootShell>
       shell = ValueListenableBuilder<int>(
         valueListenable: desktopTab,
         builder: (context, index, _) {
-          AudioFloatingRouteScope.configure(context, hidden: index == 2);
+          AudioFloatingRouteScope.configure(context, hidden: index == 1);
           return _flipWrap(
             LazyIndexedStack(
               index: index,
               children: [
                 const HomePage(),
                 DramaPage(active: index == 1),
+                const HikerTabPage(),
                 _actressLibraryTab(),
                 const LivePage(),
                 LibraryPage(
                   onBrowse: () => desktopTab.value = 0,
                   onFindDrama: () => desktopTab.value = 1,
                 ),
-                MinePage(onOpenActressTab: () => desktopTab.value = 2),
+                MinePage(onOpenActressTab: () => desktopTab.value = 3),
               ],
             ),
           );
@@ -1395,6 +1401,7 @@ class _RootShellState extends State<RootShell>
               children: [
                 HomePage(scrollController: _homeScroll),
                 DramaPage(active: _index == 1),
+                const HikerTabPage(),
                 _actressLibraryTab(),
                 const LivePage(),
                 // 空书架上的「去书城找书」切回首页 tab；收藏空态的「找短剧」
@@ -1403,7 +1410,7 @@ class _RootShellState extends State<RootShell>
                   onBrowse: () => setState(() => _index = 0),
                   onFindDrama: () => setState(() => _index = 1),
                 ),
-                MinePage(onOpenActressTab: () => _selectTab(2)),
+                MinePage(onOpenActressTab: () => _selectTab(3)),
               ],
             ),
           ),

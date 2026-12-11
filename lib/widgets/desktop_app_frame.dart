@@ -45,7 +45,7 @@ class DesktopAppFrame extends StatelessWidget {
                   onDestinationSelected: _select,
                   backgroundColor: theme.colorScheme.surface,
                   minWidth: 76,
-                  // 矮窗口（512 高）下 6 个目的地加首尾会超出：目的地改滚动，
+                  // 矮窗口（512 高）下 7 个目的地加首尾会超出：目的地改滚动，
                   // 首尾仍钉住，不再溢出。
                   scrollable: true,
                   trailingAtBottom: true,
@@ -78,16 +78,16 @@ class DesktopAppFrame extends StatelessWidget {
                   ),
                   destinations: const [
                     NavigationRailDestination(
-                      icon: Icon(LucideIcons.gamepad),
-                      label: Text('游戏'),
-                    ),
-                    NavigationRailDestination(
                       icon: Icon(LucideIcons.house),
                       label: Text('首页'),
                     ),
                     NavigationRailDestination(
                       icon: Icon(LucideIcons.clapperboard),
                       label: Text('短剧'),
+                    ),
+                    NavigationRailDestination(
+                      icon: Icon(LucideIcons.layout_grid),
+                      label: Text('海阔'),
                     ),
                     NavigationRailDestination(
                       icon: Icon(LucideIcons.users),

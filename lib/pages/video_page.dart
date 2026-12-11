@@ -361,7 +361,7 @@ class VideoPage extends StatefulWidget {
   State<VideoPage> createState() => _VideoPageState();
 }
 
-class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
+class _VideoPageState extends State<VideoPage> {
   static const _videoZoneSiteKey = 'video_zone_site_id';
 
   bool _loading = true;
@@ -378,26 +378,11 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     _load();
-  }
-
-  /// 回前台且影视页在栈顶时查一次剪切板海阔口令（触发点之二，
-  /// 之二是打开站点列表时，见 _openVideoZoneSiteSwitcher）。
-  /// 本页在 LazyIndexedStack 里常驻、壳层没有页签可见性信号，
-  /// 这里只能以「本页路由在栈顶」作近似门：别的页面压在上面时
-  /// 不弹；页签不在影视区时仍可能弹——摘要去重保证同一口令
-  /// 只弹一次，打扰面有限（2026-12-05 接线时如实记）。
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed || !mounted) return;
-    if (ModalRoute.of(context)?.isCurrent != true) return;
-    unawaited(maybePromptHaikuoClipboardImport(context));
   }
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
@@ -413,14 +398,9 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
     } catch (_) {}
     if (!mounted) return;
     final sites = _playableSites();
-    // 只从已解锁的站里选：修为不到的站完全不显示，保存过的选择若在
-    // 未解锁档里也回落到第一个已解锁站。海阔壳内站不在登记表里，
-    // 单独认：保存的是可壳内一体化的海阔站就原样恢复（二期）。
-    final savedIsHikerShell = await isHikerShellSiteId(savedVideoZoneId);
-    if (savedIsHikerShell) {
-      // 顺手把海阔站名缓存焐热：站名片是同步取值，靠这份缓存。
-      await hikerPluginZoneEntries();
-    }
+    // 保存过的选择若不在统一表里，回落到首站。海阔站已移出影视区
+    // （2026-12-11，走海阔页签），保存的海阔站选择也随之回落，
+    // 不再原样恢复。
     if (!mounted) return;
     final videoZone = visibleVideoZoneSites(
       withCloudDriveSites(SourceRegistry.instance.custom),
@@ -429,8 +409,6 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
       _loading = false;
       _selectedId = sites.isEmpty ? null : sites.first.id;
       _videoZoneId = videoZone.any((site) => site.id == savedVideoZoneId)
-          ? savedVideoZoneId
-          : savedIsHikerShell
           ? savedVideoZoneId
           : (videoZone.isEmpty ? null : videoZone.first.id);
     });
@@ -507,10 +485,6 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
     await SiteLibraryService.instance.ensureLoadedForRead();
     await SourceRegistry.instance.syncSqlSites();
     if (!mounted) return;
-    // 打开站点列表时查一次剪切板海阔口令（触发点之一）：有新
-    // 口令先弹窗导入，导完的站直接进下面的条目表。
-    await maybePromptHaikuoClipboardImport(context);
-    if (!mounted) return;
     // 同影视弹窗：站点库行缺席时包内资产直读兜底组表，装载
     // 失败原因上弹窗空态（2026-11-29 考古定案三修法）。
     final entries = videoZoneSiteEntries(
@@ -521,43 +495,34 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
     final loadFailureHint = await SiteLibraryService.instance
         .bundledLoadFailureHintZh();
     if (!mounted) return;
-    // 海阔站并入插件区（与 idj 插件站共用一个区）：条目在调用方
-    // 这一份之外，弹窗内对账还会再合并一次（见 site_grid_dialog）。
-    final entriesWithHiker = [...entries, ...await hikerPluginZoneEntries()];
-    if (!mounted) return;
+    // 海阔规则已移出影视区站点列表（2026-12-11，走海阔页签）：
+    // 这里只列影视站，不再并入海阔条目。
     // 源分区定版（2026-12-01）：可切换的影视站为 0、或只有当前
     // 在用这一个时不弹列表——只做一次当前站回落校正就返回。
     // 这取代 2026-11-29「站全空时也开弹窗（靠弹窗右上角导入
     // 入口）」的旧行为：导入入口仍在「站源管理」，且影视站 ≥2
     // 时弹窗与导入钮照旧。
-    if (!shouldOpenZoneSourcePicker(entriesWithHiker.length)) {
+    if (!shouldOpenZoneSourcePicker(entries.length)) {
       await _fallBackVideoZoneSiteIfHidden();
       return;
     }
     SiteGridEntry? landing;
     for (final id in landOnSiteIds) {
-      landing = entriesWithHiker.where((entry) => entry.id == id).firstOrNull;
+      landing = entries.where((entry) => entry.id == id).firstOrNull;
       if (landing != null) break;
     }
     final initialZone =
-        landing?.zone ?? await _resolveInitialZone(entriesWithHiker);
+        landing?.zone ?? await _resolveInitialZone(entries);
     if (!mounted) return;
     final picked = await showSiteGridDialog(
       context: context,
       onCrawlSite: (entry) => openWhosCrawlForSite(context, entry),
-      sites: entriesWithHiker,
+      sites: entries,
       selectedId: _videoZoneId,
       initialZone: initialZone,
       focusSiteId: landing?.id,
       builtinEmptyHint: loadFailureHint,
       enablePluginZone: true,
-      enableHikerInPluginZone: true,
-      onUninstallHiker: (entry) => uninstallHikerSite(entry.id),
-      onShareHiker: (entry) async =>
-          (await hikerCloudShareCodeForSite(entry.id))?.text,
-      onExportHiker: (entry) => exportHikerRuleFile(entry.id),
-      onExportHikerBatch: (entries) =>
-          exportHikerRulesZip([for (final entry in entries) entry.id]),
       onDeleteSite: deleteSiteGridEntry,
       onImport: _importSitesThenReopenVideoSwitcher,
       // 站点透视（C1）：片库 / 影视 / 短剧选站弹窗启用站内封面。
@@ -590,7 +555,7 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
   /// 远程配置，见 site_import_flow.dart），不跳站源管理页；
   /// 导完重开弹窗、落到新站所在区并滚动定位。
   Future<void> _importSitesThenReopenVideoSwitcher() async {
-    final result = await runSiteImportFlow(context, includeHikerRoute: true);
+    final result = await runSiteImportFlow(context);
     if (!mounted) return;
     await _openVideoZoneSiteSwitcher(landOnSiteIds: result.importedSiteIds);
   }
@@ -602,9 +567,6 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
     );
     final resolved = resolveCurrentSiteId(_videoZoneId, [
       for (final entry in entries) entry.id,
-      // 海阔壳内站不在登记表里：不补这份名单，当前站是海阔站
-      // 时会被误判隐藏而换掉（二期）。
-      ...await hikerShellSiteIds(),
     ]);
     if (resolved == _videoZoneId) return;
     try {

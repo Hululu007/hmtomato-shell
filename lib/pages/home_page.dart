@@ -304,15 +304,9 @@ class _HomePageState extends ConsumerState<HomePage> {
       await SourceRegistry.instance.load();
       final saved = await currentVideoZoneSiteId();
       final sites = visibleVideoZoneSites(SourceRegistry.instance.custom);
-      // 海阔壳内站不在登记表里，单独认：保存的是可壳内一体化的
-      // 海阔站就原样恢复（二期），并顺手焐热站名缓存供站名片同步取。
-      final savedIsHikerShell = await isHikerShellSiteId(saved);
-      if (savedIsHikerShell) {
-        await hikerPluginZoneEntries();
-      }
+      // 保存的海阔站选择不再原样恢复（海阔规则已移出影视区，
+      // 2026-12-11，走海阔页签）：不在表里就回落首站。
       picked = sites.any((site) => site.id == saved)
-          ? saved
-          : savedIsHikerShell
           ? saved
           : (sites.isEmpty ? null : sites.first.id);
     } catch (_) {
@@ -603,7 +597,7 @@ class _HomePageState extends ConsumerState<HomePage> {
   /// 远程配置，见 site_import_flow.dart），不跳站源管理页；
   /// 导完重开对应弹窗、落到新站所在区并滚动定位。
   Future<void> _importSitesThenReopenFilmList() async {
-    final result = await runSiteImportFlow(context, includeHikerRoute: true);
+    final result = await runSiteImportFlow(context);
     if (!mounted) return;
     await _openFilmSiteList(landOnSiteIds: result.importedSiteIds);
   }
@@ -680,10 +674,6 @@ class _HomePageState extends ConsumerState<HomePage> {
     await SourceRegistry.instance.syncSqlSites();
     await SourceRegistry.instance.load();
     if (!mounted) return;
-    // 打开站点列表时查一次剪切板海阔口令（影视区触发点之一，
-    // 与影视页切换面同口径）：有新口令先弹窗导入。
-    await maybePromptHaikuoClipboardImport(context);
-    if (!mounted) return;
     // 站点库行缺席（静默装库失败）时用包内资产直读兜底组表：
     // 内置站显示不押在装库成败上（2026-11-29 考古定案）。
     final entries = videoZoneSiteEntries(
@@ -694,25 +684,24 @@ class _HomePageState extends ConsumerState<HomePage> {
     final loadFailureHint = await SiteLibraryService.instance
         .bundledLoadFailureHintZh();
     if (!mounted) return;
-    // 海阔站并入插件区（与 idj 插件站共用一个区），口径同影视页。
-    final entriesWithHiker = [...entries, ...await hikerPluginZoneEntries()];
-    if (!mounted) return;
+    // 海阔规则已移出影视区站点列表（2026-12-11，走海阔页签）：
+    // 这里只列影视站，不再并入海阔条目。
     SiteGridEntry? landing;
     for (final id in landOnSiteIds) {
-      landing = entriesWithHiker.where((entry) => entry.id == id).firstOrNull;
+      landing = entries.where((entry) => entry.id == id).firstOrNull;
       if (landing != null) break;
     }
     // 源分区定版（2026-12-01）：可切换的影视站为 0、或只有当前
     // 在用这一个时不弹列表——只做一次当前站回落校正（刚导入唯一
     // 新站时它在这里成为当前站）就返回，点按不弹空列表。
-    if (!shouldOpenZoneSourcePicker(entriesWithHiker.length)) {
+    if (!shouldOpenZoneSourcePicker(entries.length)) {
       await _fallBackFilmSiteIfHidden();
       return;
     }
     final picked = await showSiteGridDialog(
       context: context,
       onCrawlSite: (entry) => openWhosCrawlForSite(context, entry),
-      sites: entriesWithHiker,
+      sites: entries,
       selectedId: _filmSiteId,
       builtinEmptyHint: loadFailureHint,
       initialZone:
@@ -721,13 +710,6 @@ class _HomePageState extends ConsumerState<HomePage> {
           SiteGridZone.builtin,
       focusSiteId: landing?.id,
       enablePluginZone: true,
-      enableHikerInPluginZone: true,
-      onUninstallHiker: (entry) => uninstallHikerSite(entry.id),
-      onShareHiker: (entry) async =>
-          (await hikerCloudShareCodeForSite(entry.id))?.text,
-      onExportHiker: (entry) => exportHikerRuleFile(entry.id),
-      onExportHikerBatch: (entries) =>
-          exportHikerRulesZip([for (final entry in entries) entry.id]),
       onDeleteSite: deleteSiteGridEntry,
       onImport: _importSitesThenReopenFilmList,
       // 站点透视（C1）：片库 / 影视 / 短剧选站弹窗启用站内封面。
@@ -762,9 +744,6 @@ class _HomePageState extends ConsumerState<HomePage> {
     final entries = videoZoneSiteEntries(SourceRegistry.instance.custom);
     final resolved = resolveCurrentSiteId(_filmSiteId, [
       for (final entry in entries) entry.id,
-      // 海阔壳内站不在登记表里：不补这份名单，当前站是海阔站
-      // 时会被误判隐藏而换掉（二期）。
-      ...await hikerShellSiteIds(),
     ]);
     if (resolved == _filmSiteId) return;
     try {

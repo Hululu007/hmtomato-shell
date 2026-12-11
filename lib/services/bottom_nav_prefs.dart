@@ -1,17 +1,19 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// 底部导航页签偏好（顺序 + 隐藏集）：只管移动壳底栏 6 个页签的
+/// 底部导航页签偏好（顺序 + 隐藏集）：只管移动壳底栏 7 个页签的
 /// 排列与显隐。页索引语义在 main.dart 里由「页签 id ↔ 页索引」映射
 /// 承担，本服务只认 id。
 
 /// 页签 id 全集与默认顺序，下标与 LazyIndexedStack 子页一一对应：
-/// 0 首页、1 短剧、2 演员库、3 直播、4 书架、5 我的。
+/// 0 首页、1 短剧、2 海阔、3 演员库、4 直播、5 书架、6 我的。
 /// （空壳版去游戏，2026-12-10：游戏页签已摘；服务中心清理，
-/// 2026-12-10：服务页签已摘，云服务改走设置。）
+/// 2026-12-10：服务页签已摘，云服务改走设置；海阔独立页签，
+/// 2026-12-11：照官方海阔 APP，海阔小程序单独一个页签。）
 const List<String> kBottomNavDefaultOrder = <String>[
   'home',
   'drama',
+  'hiker',
   'actress',
   'live',
   'library',

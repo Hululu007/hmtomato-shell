@@ -38,6 +38,11 @@ BottomNavTabDef bottomNavTabDef(
       icon: LucideIcons.clapperboard,
       label: '短剧',
     ),
+    'hiker' => const BottomNavTabDef(
+      id: 'hiker',
+      icon: LucideIcons.layout_grid,
+      label: '海阔',
+    ),
     'actress' => BottomNavTabDef(
       id: 'actress',
       icon: LucideIcons.users,
