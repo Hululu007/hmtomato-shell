@@ -13,7 +13,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/hiker/haikuo_helpers.dart';
 import 'package:fqapp/hiker/haikuo_program.dart';
 import 'package:fqapp/hiker/haikuo_site_client.dart';
-import 'package:fqapp/hiker/haikuo_ticket.dart';
+// （空壳版无 haikuo_ticket.dart：防串页票据 12.81 批未进空壳，
+// 客户端构造器也没有 myVarsStore 参数；本测只验 putVar 双份，
+// 不测 myVar 票据隔离。见 REPORT_INTEGRATE_1283.md。）
 
 Map<String, dynamic> _varsSeedOf(String script) {
   final m = RegExp(r'var __HK_VARS = (\{.*?\});').firstMatch(script);
@@ -71,7 +73,6 @@ HaikuoSiteContentClient _client(
     rule: HaikuoRuleData.tryParse(program)!,
     evalFn: fake.call,
     varsStore: varsStore,
-    myVarsStore: HaikuoMyVarStore(),
   );
 }
 
