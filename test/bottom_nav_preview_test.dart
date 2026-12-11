@@ -167,6 +167,7 @@ void main() {
     );
     await tester.pump();
     expect(find.text('演员库'), findsOneWidget);
+    expect(find.text('小程序'), findsOneWidget);
     await _capture(tester, 'preview_nav_default');
   });
 
