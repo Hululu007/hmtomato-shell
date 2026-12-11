@@ -20,7 +20,7 @@ void main() {
   }
 
   testWidgets('两区列表正确，演员库行无未解锁标注', (tester) async {
-    // 6 页签时已隐藏区落在默认 800x600 视口外，放大视口（同下一测试的口径）。
+    // 7 页签时已隐藏区落在默认 800x600 视口外，放大视口（同下一测试的口径）。
     tester.view.physicalSize = const Size(800, 1200);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -35,9 +35,10 @@ void main() {
     expect(find.text('未解锁 · 到元婴期开放'), findsNothing);
     // 直播只在已隐藏区出现一次，其余页签在当前显示区。
     expect(find.text('直播'), findsOneWidget);
+    expect(find.text('海阔'), findsOneWidget);
     expect(find.text('演员库'), findsOneWidget);
     expect(find.text('恢复'), findsOneWidget);
-    expect(find.text('隐藏'), findsNWidgets(5));
+    expect(find.text('隐藏'), findsNWidgets(6));
   });
 
   testWidgets('点恢复后页签回可见区', (tester) async {
@@ -63,7 +64,7 @@ void main() {
 
   testWidgets('只剩 1 个可见时点隐藏弹提示且状态不变', (tester) async {
     final prefs = await seededPrefs(<String, Object>{
-      kBottomNavHiddenKey: ['drama', 'actress', 'live', 'library', 'mine'],
+      kBottomNavHiddenKey: ['drama', 'hiker', 'actress', 'live', 'library', 'mine'],
     });
     await tester.pumpWidget(harness(prefs));
     await tester.pump();
@@ -75,11 +76,11 @@ void main() {
 
     expect(find.text('至少保留一个页签'), findsOneWidget);
     expect(prefs.visibleIds, ['home']);
-    expect(prefs.state.hidden, hasLength(5));
+    expect(prefs.state.hidden, hasLength(6));
   });
 
   testWidgets('恢复默认布局后回默认顺序且隐藏清空', (tester) async {
-    // 6 页签时「恢复默认布局」按钮落在默认 800x600 视口外，放大视口。
+    // 7 页签时「恢复默认布局」按钮落在默认 800x600 视口外，放大视口。
     tester.view.physicalSize = const Size(800, 1200);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -88,6 +89,7 @@ void main() {
         'mine',
         'home',
         'drama',
+        'hiker',
         'actress',
         'live',
         'library',
