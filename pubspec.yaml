@@ -139,9 +139,8 @@ flutter:
     # App 里不内置任何数据库与 JSON 种子，女优库只读外置库。
     # 合并演员库页（123AV 外壳 + whos 女优库板块，单文件网页，
     # 演员库 tab 的界面；宿主与桥见 lib/actress/actress_library_*）。
-    - assets/actress_library.html
-    - assets/site_library/
-    - assets/builtin_sites/
+    # （空壳版无 actress_library.html / site_library / builtin_sites
+    # 这三处内置资产，不声明。）
     # 海阔内置规则包（145 条，v16）：海阔页首次打开时播种进本地规则库。
     # 12.82 构建产物里漏了它，全新安装播种 0 条——此声明即修复。
     - assets/haikuo_builtin_rules.json
